@@ -87,7 +87,7 @@ const n = (value: unknown) =>
 const positive = (value: unknown) => Math.max(0, n(value));
 const round = (value: number) => Number(value.toFixed(2));
 
-export function calculateNetWorth(state: FinancialGameState): number {
+export function calculateGrossAssets(state: FinancialGameState): number {
   const portfolio = Object.entries(state.holdings || {}).reduce(
     (sum, [id, holding]) =>
       sum +
@@ -107,20 +107,25 @@ export function calculateNetWorth(state: FinancialGameState): number {
       sum + (deposit.status === "ACTIVE" ? positive(deposit.principal) : 0),
     0,
   );
+  return (
+    positive(state.cash) +
+    positive(state.bank.savingsBalance) +
+    positive(state.bank.businessCheckingBalance) +
+    deposits +
+    portfolio +
+    lifestyle +
+    businessAssets
+  );
+}
+
+export function calculateNetWorth(state: FinancialGameState): number {
   const debt = (state.bank.loans || []).reduce(
     (sum, loan) => sum + (isDebtBearingLoan(loan) ? positive(loan.balance) : 0),
     0,
   );
   return Math.max(
     0,
-    positive(state.cash) +
-      positive(state.bank.savingsBalance) +
-      positive(state.bank.businessCheckingBalance) +
-      deposits +
-      portfolio +
-      lifestyle +
-      businessAssets -
-      debt,
+    calculateGrossAssets(state) - debt,
   );
 }
 

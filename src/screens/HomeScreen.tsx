@@ -174,7 +174,13 @@ function DashboardOverview({ cash, netWorth, projectedHourlyIncome, settlementCo
     ? selectHomePortfolioBusinesses(portfolioBusinesses)
     : businesses.filter((business) => business.isAcquired);
   const displayedActiveCount = activeBusinessCount ?? activeBusinesses.length;
-  const totalAssets = Math.max(0, netWorth - cash);
+  const ownedPortfolio = portfolioBusinesses?.filter((business) => business.owned);
+  const totalAssets = ownedPortfolio
+    ? ownedPortfolio.reduce((sum, business) => sum + business.assetValue, 0)
+    : Math.max(0, netWorth - cash);
+  const portfolioValue = ownedPortfolio
+    ? ownedPortfolio.reduce((sum, business) => sum + business.valuation, 0)
+    : totalAssets;
   const growthPoints = portfolioHistory.filter((point) => Number.isFinite(point.value) && point.value >= 0).slice(-7);
   const hasChartData = growthPoints.length >= 2;
   const minValue = Math.min(...growthPoints.map((point) => point.value), netWorth);
@@ -210,8 +216,8 @@ function DashboardOverview({ cash, netWorth, projectedHourlyIncome, settlementCo
         </View>
         <View style={styles.hqBottom}>
           <View style={styles.hqValueBlock}>
-            <Text style={[styles.hqValueLabel, gameStyles.hqValueLabel]}>EMPIRE VALUE</Text>
-            <Text style={[styles.hqValue, gameStyles.hqValue]} numberOfLines={1}>{formatCurrency(netWorth)}</Text>
+            <Text style={[styles.hqValueLabel, gameStyles.hqValueLabel]}>PORTFOLIO VALUE</Text>
+            <Text style={[styles.hqValue, gameStyles.hqValue]} numberOfLines={1}>{formatCurrency(portfolioValue)}</Text>
           </View>
           <View style={[styles.growthPill, gameStyles.growthPill]}>
             <Text style={[styles.growthValue, gameStyles.growthValue]} numberOfLines={1}>+{formatCurrency(projectedHourlyIncome)} / hr</Text>
@@ -248,7 +254,7 @@ function DashboardOverview({ cash, netWorth, projectedHourlyIncome, settlementCo
         </View>
       )}
       <View style={[styles.chartFooter, gameStyles.chartFooter]}>
-        <Text style={[styles.chartLabel, gameStyles.chartLabel]}>CURRENT VALUE</Text>
+        <Text style={[styles.chartLabel, gameStyles.chartLabel]}>NET WORTH AFTER DEBT</Text>
         <Text style={[styles.chartValue, gameStyles.chartValue]}>{formatCurrency(netWorth)}</Text>
         <Text style={[styles.chartHint, gameStyles.chartHint]}>{displayedActiveCount > 0 ? `${settlementCountdown} to payout` : 'Start a business to earn'}</Text>
       </View>

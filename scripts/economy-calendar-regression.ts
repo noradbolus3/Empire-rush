@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { buildCanonicalBusinessRegistry } from "../src/engine/canonicalBusinessRegistry";
 import { createLoan, underwriteLoan } from "../src/engine/bankEngine";
-import { settleHour } from "../src/engine/financialCore";
+import { calculateGrossAssets, calculateNetWorth, settleHour } from "../src/engine/financialCore";
 import { simulateBusinessOperations } from "../src/engine/businessSimulation";
 import { GAME_DAYS_PER_MONTH, GAME_DAYS_PER_YEAR } from "../src/engine/gameCalendar";
 import { defaultBankState } from "../src/types/bank";
@@ -163,6 +163,50 @@ assert.equal(
 );
 assert.equal(fundedSettlement.cashDelta, -100);
 
+// Screenshot fixture: on the exact due day, $1,851.36 covers the $1,320.23 EMI.
+const screenshotLoan: any = {
+  ...dueLoan,
+  id: "screenshot-smart-bazaar-loan",
+  principal: 100_000,
+  balance: 91_238.72,
+  apr: 11,
+  monthlyPayment: 1_320.23,
+  nextDueGameDay: 19,
+  nextDueAt: now,
+  missedPayments: 0,
+};
+const screenshotDueSettlement = settleHour({
+  cash: 1_851.36,
+  bank: { ...bank, loans: [screenshotLoan] },
+  assets: [],
+  holdings: {},
+  owned: [],
+  lifestyleAssets: [],
+  businesses: [],
+  systemTimeMs: now,
+  gameDayCounter: 18,
+});
+assert.equal(screenshotDueSettlement.state.gameDayCounter, 19);
+assert.equal(screenshotDueSettlement.breakdown.emi, 1_320.23);
+assert.equal(screenshotDueSettlement.cashDelta, -1_320.23);
+assert.equal(screenshotDueSettlement.state.bank.loans[0].missedPayments, 0);
+assert.ok(screenshotDueSettlement.state.bank.loans[0].balance < 91_238.72);
+assert.equal(
+  screenshotDueSettlement.state.bank.loans[0].nextDueGameDay,
+  19 + GAME_DAYS_PER_MONTH,
+);
+const screenshotAssetsState: any = {
+  cash: 1_851.36,
+  bank: { ...bank, savingsBalance: 0, businessCheckingBalance: 0, deposits: [], loans: [screenshotLoan] },
+  assets: [],
+  holdings: {},
+  owned: [],
+  lifestyleAssets: [],
+  businesses: [{ ...retail, acquisitionCost: 500 }],
+};
+assert.ok(Math.abs(calculateGrossAssets(screenshotAssetsState) - 2_351.36) < 0.01);
+assert.equal(calculateNetWorth(screenshotAssetsState), 0, "assets are shown separately from debt-clamped net worth");
+
 console.log(
   JSON.stringify(
     {
@@ -186,6 +230,10 @@ console.log(
         missedPayments: poorSettlement.state.bank.loans[0].missedPayments,
         fundedPayment: fundedSettlement.breakdown.emi,
         balanceAfter: fundedSettlement.state.bank.loans[0].balance,
+        screenshotDuePayment: screenshotDueSettlement.breakdown.emi,
+        screenshotWalletAfter: 1_851.36 + screenshotDueSettlement.cashDelta,
+        screenshotGrossAssets: calculateGrossAssets(screenshotAssetsState),
+        screenshotNetWorthAfterDebt: calculateNetWorth(screenshotAssetsState),
       },
     },
     null,

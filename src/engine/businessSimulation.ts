@@ -762,6 +762,64 @@ export function migrateBusinessSave(parsed: unknown): BusinessEntity[] {
   ]);
 }
 
+function recoverLoanAnchoredOwnership(
+  businesses: BusinessEntity[],
+  rootSave: unknown,
+  resetAt: number,
+): { businesses: BusinessEntity[]; recoveredIds: string[] } {
+  if (!rootSave || typeof rootSave !== "object")
+    return { businesses, recoveredIds: [] };
+  const root = rootSave as Record<string, unknown>;
+  const rootResetAt = Number(root.businessResetAt) || 0;
+  if (Math.max(resetAt, rootResetAt) > 0)
+    return { businesses, recoveredIds: [] };
+  const bankState = root.bankState;
+  const loans =
+    bankState && typeof bankState === "object" &&
+    Array.isArray((bankState as Record<string, unknown>).loans)
+      ? ((bankState as Record<string, unknown>).loans as unknown[])
+      : [];
+  const byId = new Map(businesses.map((business) => [business.id, business]));
+  const aliases: Record<string, string> = {
+    apexretail: "apex-retail",
+    retail: "apex-retail",
+    supermarket: "apex-retail",
+    smartbazaar: "apex-retail",
+  };
+  const normalized = (value: unknown) =>
+    typeof value === "string" ? value.toLowerCase().replace(/[^a-z0-9]/g, "") : "";
+  const recoveredIds = new Set<string>();
+  for (const value of loans) {
+    if (!value || typeof value !== "object") continue;
+    const loan = value as Record<string, unknown>;
+    const status = String(loan.status ?? "").toLowerCase();
+    const balance = Number(loan.balance);
+    if (!["active", "current"].includes(status) || !Number.isFinite(balance) || balance <= 0)
+      continue;
+    const rawId = typeof loan.borrowerBusinessId === "string"
+      ? loan.borrowerBusinessId.trim()
+      : "";
+    const rawName = typeof loan.borrowerBusinessName === "string"
+      ? loan.borrowerBusinessName.trim()
+      : "";
+    const directId = byId.has(rawId) ? rawId : "";
+    const targetId = directId || aliases[normalized(rawId)] || aliases[normalized(rawName)];
+    const prior = targetId ? byId.get(targetId) : undefined;
+    if (!prior || prior.isAcquired) continue;
+    byId.set(targetId, {
+      ...prior,
+      ...(rawName ? { name: rawName } : {}),
+      isUnlocked: true,
+      isAcquired: true,
+    });
+    recoveredIds.add(targetId);
+  }
+  return {
+    businesses: businesses.map((business) => byId.get(business.id) ?? business),
+    recoveredIds: [...recoveredIds],
+  };
+}
+
 export function recoverBusinessSave(
   primary: unknown,
   backup: unknown,
@@ -874,9 +932,23 @@ export function recoverBusinessSave(
     const included = new Set(mergedBusinesses.map((business) => business.id));
     for (const [id, entry] of byId)
       if (!included.has(id)) mergedBusinesses.push(entry.business);
-    return { businesses: mergedBusinesses, source: ordered[0].source, resetAt };
+    const loanRecovery = recoverLoanAnchoredOwnership(
+      mergedBusinesses,
+      rootSave,
+      resetAt,
+    );
+    return {
+      businesses: loanRecovery.businesses,
+      source: loanRecovery.recoveredIds.length ? "root" : ordered[0].source,
+      resetAt,
+    };
   }
-  return { businesses: DEFAULT_BUSINESSES, source: "defaults", resetAt: 0 };
+  const loanRecovery = recoverLoanAnchoredOwnership(DEFAULT_BUSINESSES, rootSave, 0);
+  return {
+    businesses: loanRecovery.businesses,
+    source: loanRecovery.recoveredIds.length ? "root" : "defaults",
+    resetAt: 0,
+  };
 }
 
 export async function loadBusinessSimulation(): Promise<{ businesses: BusinessEntity[]; resetAt: number }> {

@@ -95,6 +95,55 @@ const rootOnlyReset = recoverBusinessSave(
 assert.equal(rootOnlyReset.source, "root");
 assert.equal(rootOnlyReset.businesses.filter((item) => item.isAcquired).length, 0);
 
+const loanAnchoredRecovery = recoverBusinessSave(
+  null,
+  null,
+  JSON.stringify({
+    bankState: {
+      loans: [{
+        status: "ACTIVE",
+        balance: 91_238.72,
+        borrowerBusinessId: "apex-retail",
+        borrowerBusinessName: "SMART BAZAAR",
+      }],
+    },
+  }),
+);
+const restoredRetail = loanAnchoredRecovery.businesses.find((item) => item.id === "apex-retail");
+assert.equal(loanAnchoredRecovery.source, "root");
+assert.equal(restoredRetail?.isAcquired, true);
+assert.equal(restoredRetail?.name, "SMART BAZAAR");
+assert.equal(restoredRetail?.stockUnits, 0, "recovery does not invent lost inventory");
+assert.equal(restoredRetail?.hourlyNetProfit, 0, "recovery does not invent lost earnings");
+
+const legacyNameLoanRecovery = recoverBusinessSave(
+  JSON.stringify({ schemaVersion: 4, businesses: DEFAULT_BUSINESSES }),
+  null,
+  JSON.stringify({
+    bankState: {
+      loans: [{
+        status: "active",
+        balance: 91_238.72,
+        borrowerBusinessName: "SMART BAZAAR",
+      }],
+    },
+  }),
+);
+assert.equal(legacyNameLoanRecovery.businesses.find((item) => item.id === "apex-retail")?.isAcquired, true);
+
+const resetWithUnattributedLoan = recoverBusinessSave(
+  JSON.stringify({ schemaVersion: 4, businessResetAt: 700, businesses: DEFAULT_BUSINESSES }),
+  null,
+  JSON.stringify({
+    businessResetAt: 700,
+    bankState: {
+      loans: [{ status: "active", balance: 91_238.72, borrowerBusinessId: "apex-retail" }],
+    },
+    businesses: DEFAULT_BUSINESSES,
+  }),
+);
+assert.equal(resetWithUnattributedLoan.businesses.filter((item) => item.isAcquired).length, 0);
+
 const earningMarket = {
   ...market,
   stockUnits: 321,
@@ -144,9 +193,10 @@ assert.equal(calculateInvestorShare(equityState, 500, noCompanyRevenue), 75);
 
 console.log(JSON.stringify({
   test: "save-recovery-equity-regression",
-  checks: 30,
+  checks: 36,
   passed: true,
   recoveredSources: [fromBackup.source, fromRoot.source, primaryWins.source, stalePrimaryRecovered.source, newestAcquiredRoot.source, intentionalReset.source],
+  loanAnchoredBusinessRecovery: loanAnchoredRecovery.source,
   companySpecificDistribution: 95,
   pausedCompanyDistribution: 75,
 }, null, 2));
