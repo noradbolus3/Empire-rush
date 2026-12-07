@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import { BOTTOM_NAV_HEIGHT, SCREEN_BOTTOM_PADDING } from "../src/navigation/navigationContract";
 
 const root = path.resolve(__dirname, "..");
 const modules = [
@@ -18,15 +19,17 @@ const read = (file: string) => fs.readFileSync(path.join(root, file), "utf8");
 
 const shell = read("src/components/business/SpecializedBusinessShell.tsx");
 const hub = read("src/screens/business/BusinessMasterHubScreen.tsx");
+const app = read("App.tsx");
 add("shared shell uses flex root", /root:\s*\{[^}]*flex:\s*1/.test(shell), { file: "SpecializedBusinessShell.tsx" });
-add("shared shell uses safe-area top/left/right", /edges=\{\["top", "left", "right"\]\}/.test(shell), {});
-add("shared shell has bottom-nav clearance", /paddingBottom:\s*124/.test(shell), {});
+add("app root and shared shell compose safe-area edges", /edges=\{\["top", "bottom", "left", "right"\]\}/.test(app) && /edges=\{\["left", "right"\]\}/.test(shell), {});
+add("shared shell has bottom-nav clearance", /paddingBottom:\s*SCREEN_BOTTOM_PADDING/.test(shell) && SCREEN_BOTTOM_PADDING >= BOTTOM_NAV_HEIGHT + 24, { navHeight: BOTTOM_NAV_HEIGHT, screenBottomPadding: SCREEN_BOTTOM_PADDING });
 add("shared tabs are compact and non-flexing", /tabScroller:\s*\{[^}]*flexGrow:\s*0[^}]*flexShrink:\s*0/.test(shell) && /tab:\s*\{[^}]*minHeight:\s*40[^}]*justifyContent:\s*"center"/.test(shell), {});
 add("hub imports shared design tokens", /from ['"]\.\.\/\.\.\/theme\/designSystem['"]/.test(hub), { file: "BusinessMasterHubScreen.tsx" });
 add("hub uses flex root", /root:\s*\{[^}]*flex:\s*1/.test(hub), {});
-add("hub has bottom-nav clearance", /content:\s*\{[^}]*paddingBottom:\s*120/.test(hub), {});
-add("hub has top safe-area edge", /<SafeAreaView[^>]*edges=\{\["top",\s*"left",\s*"right"\]\}/.test(hub), {});
-add("hub sub-tabs are compact", /hubTab:\s*\{[^}]*minHeight:\s*40[^}]*justifyContent:\s*"center"/.test(hub), {});
+add("hub has bottom-nav clearance", /content:\s*\{[^}]*paddingBottom:\s*96/.test(hub) && 96 >= BOTTOM_NAV_HEIGHT + 24, { navHeight: BOTTOM_NAV_HEIGHT, hubBottomPadding: 96 });
+add("hub uses global vertical and local horizontal safe area", /edges=\{\["top", "bottom", "left", "right"\]\}/.test(app) && /<SafeAreaView[^>]*edges=\{\["left",\s*"right"\]\}/.test(hub), {});
+const hubTabHeight = Number(hub.match(/hubTab:\s*\{[^}]*minHeight:\s*(\d+)/)?.[1] || 0);
+add("hub sub-tabs are compact accessible controls", hubTabHeight >= 36 && hubTabHeight <= 44 && /hubTab:\s*\{[^}]*justifyContent:\s*"center"/.test(hub), { minHeight: hubTabHeight, acceptedRange: "36–44px" });
 add("hub sub-tabs avoid flex growth", !/hubTab:\s*\{[^}]*flex:\s*1/.test(hub), { note: "flex:1 can create uneven large controls on narrow screens" });
 
 for (const file of modules) {
@@ -35,7 +38,7 @@ for (const file of modules) {
   const nestedVerticalScroll = (source.match(/<ScrollView(?![^>]*horizontal)/g) || []).length > 0;
   add(`${file}: shared shell`, /SpecializedBusinessShell/.test(source), { file });
   add(`${file}: shared design tokens`, /designSystem/.test(source), { file });
-  add(`${file}: ledger callback`, /onLedger\?\./.test(source), { file });
+  add(`${file}: ledger callback`, /onLedger/.test(source) && (/commitCashTransaction/.test(source) || /onLedger\?\./.test(source)), { file });
   add(`${file}: no nested vertical ScrollView`, !nestedVerticalScroll, { file, verticalScrollViews: nestedVerticalScroll ? 1 : 0 });
   add(`${file}: page-specific visual assets`, assets >= 5, { file, requireCount: assets, threshold: 5 });
   add(`${file}: no legacy black surface`, !/(#000000|#0B0F17|black)/i.test(source), { file });

@@ -27,7 +27,11 @@ import {
   DEFAULT_CONSTRUCTION_COMPANY,
   ConstructionCompanyState,
 } from "../types/construction";
-import { DEFAULT_DEALERSHIP, DealershipState } from "../types/dealership";
+import {
+  DEFAULT_DEALERSHIP,
+  DealershipState,
+  normalizeDealershipState,
+} from "../types/dealership";
 import {
   DEFAULT_SOFTWARE_COMPANY,
   SoftwareCompanyState,
@@ -275,7 +279,7 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
           try {
             const parsed = JSON.parse(rawDealership);
             if (parsed?.id === DEFAULT_DEALERSHIP.id)
-              setDealership({ ...DEFAULT_DEALERSHIP, ...parsed });
+              setDealership(normalizeDealershipState(parsed));
           } catch {
             setDealership(DEFAULT_DEALERSHIP);
           }

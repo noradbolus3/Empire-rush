@@ -2,6 +2,12 @@ export type TaxiCompanyStatus = "setup" | "operating";
 
 export type TaxiArea = "Central City" | "Harbor District" | "Airport Corridor";
 
+export function taxiAreaUnlocked(depotLevel: number, area: TaxiArea): boolean {
+  if (area === "Central City") return true;
+  if (area === "Harbor District") return depotLevel >= 2;
+  return depotLevel >= 3;
+}
+
 export type TaxiCompanyState = {
   id: "empire-taxi-company";
   name: string;

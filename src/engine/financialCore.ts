@@ -31,6 +31,7 @@ import {
 import {
   canonicalAssetValue,
   canonicalSettlementRevenue,
+  canonicalSettlementCashflow,
   buildCanonicalBusinessRegistry,
   advanceSpecializedBusinessSources,
   type CanonicalBusiness,
@@ -72,6 +73,7 @@ export type SettlementResult = {
   ledger: BankLedgerEntry[];
   breakdown: {
     businessRevenue: number;
+    businessCashflow?: number;
     interest: number;
     loanInterest?: number;
     emi: number;
@@ -265,6 +267,8 @@ export function settleHour(state: FinancialGameState): SettlementResult {
       : safeGameDayCounter(state.gameDayCounter) + 1;
   const registry = getBusinessRegistry(state);
   const revenue = canonicalSettlementRevenue(registry) * (state.multiplier ?? 1);
+  const businessCashflow =
+    canonicalSettlementCashflow(registry) * (state.multiplier ?? 1);
   const interest = savingsInterest(state);
   const scheduledLoan = loanParts(state, timestamp, settlementGameDay);
   const premium = (state.bank.insurance || [])
@@ -327,7 +331,7 @@ export function settleHour(state: FinancialGameState): SettlementResult {
       : 0;
   const cashAvailableForEmi =
     positive(state.cash) +
-    revenue +
+    businessCashflow +
     interest +
     maturityPayout +
     insurancePayout -
@@ -381,11 +385,13 @@ export function settleHour(state: FinancialGameState): SettlementResult {
       `settle-business-${timestamp}`,
       "BUSINESS_REVENUE",
       "Business revenue",
-      revenue,
+      businessCashflow,
       timestamp,
       state.taxiCompany?.status === "operating"
-        ? "Unified hourly settlement · includes Taxi Company net operations"
-        : "Unified hourly settlement",
+        ? `Unified hourly settlement · includes Taxi Company net operations${businessCashflow !== revenue ? ` · business net income ${round(revenue)}` : ""}`
+        : businessCashflow !== revenue
+          ? `Actual sale proceeds · modeled net business income ${round(revenue)}`
+          : "Unified hourly settlement",
     ),
     entry(
       `settle-interest-${timestamp}`,
@@ -461,7 +467,7 @@ export function settleHour(state: FinancialGameState): SettlementResult {
       ),
     );
   const cashDelta =
-    revenue +
+    businessCashflow +
     interest +
     maturityPayout +
     insurancePayout -
@@ -509,6 +515,7 @@ export function settleHour(state: FinancialGameState): SettlementResult {
     ledger: items,
     breakdown: {
       businessRevenue: revenue,
+      businessCashflow,
       interest,
       loanInterest: loan.interest,
       emi: loan.emi,

@@ -46,6 +46,7 @@ import {
 import {
   BankState,
   BankTab,
+  BankOffer,
   DepositProduct,
   InsuranceProduct,
   InvestorInstrument,
@@ -66,6 +67,8 @@ import {
   gameCalendarPosition,
 } from "../engine/gameCalendar";
 import { designSystem } from "../theme/designSystem";
+import type { IPOListing } from "../types/ipo";
+import { canIssueCompanyEquity, companyEquitySummary } from "../engine/companyEquity";
 
 const C = {
   bg: designSystem.colors.background,
@@ -161,6 +164,7 @@ type Props = {
   state: BankState;
   businesses?: any[];
   businessRegistry?: CanonicalBusiness[];
+  ipoListings?: Record<string, IPOListing>;
   gameDayCounter: number;
   onStateChange: (next: BankState) => void;
   onCashChange: (next: React.SetStateAction<number>) => void;
@@ -184,6 +188,7 @@ export default function BankScreen({
   state,
   businesses = [],
   businessRegistry,
+  ipoListings = {},
   gameDayCounter,
   onStateChange,
   onCashChange,
@@ -195,6 +200,7 @@ export default function BankScreen({
     ? businessRegistry.filter((item) => item.owned).reduce((sum, item) => sum + item.valuation, 0)
     : calculateCompanyValuation(businesses);
   const [tab, setTab] = useState<BankTab>("home");
+  const [pendingInvestorOffer, setPendingInvestorOffer] = useState<BankOffer | null>(null);
   const [search, setSearch] = useState("");
   const current = tabs.find((item) => item.id === tab)?.label || "Bank Home";
   const update = (next: BankState) =>
@@ -415,6 +421,11 @@ export default function BankScreen({
         "CHOOSE A COMPANY",
         "Angel and venture equity must be issued by a specific owned company. Acquire a business first.",
       );
+    if (ipoListings[targetCompany.id]?.stage === "public")
+      return Alert.alert(
+        "PUBLIC COMPANY",
+        "This company is already public. New private-round equity is disabled so the public float and founder ownership cannot exceed 100%.",
+      );
     const amount =
       round === "FRIENDS_FAMILY"
         ? 25_000
@@ -459,15 +470,11 @@ export default function BankScreen({
         "VALUATION TOO LOW",
         `${targetCompany.name} needs a valuation of at least ${money(requiredPreMoney)} for this ${roundLabel} offer. Its current company valuation is ${money(targetCompany.valuation)}.`,
       );
-    const allocated = state.investors.reduce(
-      (sum, item) =>
-        sum + (item.companyId === targetCompany.id ? item.equityPercent : 0),
-      0,
-    );
-    if (allocated + equity > 100)
+    const ownership = companyEquitySummary(state.investors, targetCompany.id);
+    if (!canIssueCompanyEquity(state.investors, targetCompany.id, equity))
       return Alert.alert(
         "CAP TABLE FULL",
-        `Only ${(100 - allocated).toFixed(2)}% founder equity remains in ${targetCompany.name}.`,
+        `Only ${ownership.remainingPercent.toFixed(2)}% founder equity remains in ${targetCompany.name}.`,
       );
     Alert.alert(
       "TERM SHEET READY",
@@ -612,6 +619,10 @@ export default function BankScreen({
         "This prequalified offer is not a loan yet. Choose an owned company in Loans to run its valuation and earnings checks, then accept the resulting application offer.",
       );
     }
+    if (offer.kind === "INVESTOR") {
+      setPendingInvestorOffer(offer as BankOffer);
+      return;
+    }
     const now = Date.now();
     let next = {
       ...state,
@@ -620,21 +631,6 @@ export default function BankScreen({
     };
     if (offer.kind === "SAVINGS")
       next = { ...next, savingsRateBoostUntil: Number(offer.expiresAt || now) };
-    if (offer.kind === "INVESTOR") {
-      const amount = Math.max(0, Number(offer.amount) || 0);
-      const investor = {
-        id: `investor-offer-${now}`,
-        firm: "Offer Desk Capital",
-        round: "SEED" as const,
-        instrument: "SAFE" as const,
-        invested: amount,
-        equityPercent: 10,
-        boardSeat: false,
-        joinedAt: now,
-      };
-      next = { ...next, investors: [...next.investors, investor] };
-      onCashChange((value) => Math.max(0, value + amount));
-    }
     update(
       addLedger(
         next,
@@ -650,6 +646,67 @@ export default function BankScreen({
       ),
     );
     onBreaking(`Offer accepted · ${offer.title}.`);
+    onHaptic?.(true);
+  };
+  const acceptInvestorOfferForCompany = (
+    offer: BankOffer,
+    company: CanonicalBusiness,
+  ) => {
+    const now = Date.now();
+    const gate = canAcceptOffer(offer, now);
+    if (!gate.ok || state.acceptedOfferIds.includes(offer.id)) {
+      setPendingInvestorOffer(null);
+      return Alert.alert(
+        "OFFER EXPIRED",
+        gate.reason || "This Bank offer is no longer available.",
+      );
+    }
+    if (!company.owned || ipoListings[company.id]?.stage === "public")
+      return Alert.alert(
+        "ISSUER UNAVAILABLE",
+        "Choose an owned private company that is not already public.",
+      );
+    const equityPercent = 10;
+    const ownership = companyEquitySummary(state.investors, company.id);
+    if (!canIssueCompanyEquity(state.investors, company.id, equityPercent))
+      return Alert.alert(
+        "CAP TABLE FULL",
+        `${company.name} has only ${ownership.remainingPercent.toFixed(2)}% founder equity remaining; this offer needs 10%.`,
+      );
+    const amount = Math.max(0, Number(offer.amount) || 0);
+    const investor = {
+      id: `investor-offer-${now}`,
+      firm: "Offer Desk Capital",
+      round: "SEED" as const,
+      instrument: "SAFE" as const,
+      invested: amount,
+      equityPercent,
+      companyId: company.id,
+      companyName: company.name,
+      boardSeat: false,
+      joinedAt: now,
+    };
+    const next = {
+      ...state,
+      offers: state.offers.filter((item) => item.id !== offer.id),
+      acceptedOfferIds: [...state.acceptedOfferIds, offer.id],
+      investors: [...state.investors, investor],
+    };
+    update(
+      addLedger(
+        next,
+        "INVESTOR",
+        `${offer.title} · ${company.name}`,
+        amount,
+        now,
+        `${offer.detail} · 10% equity in ${company.name}`,
+      ),
+    );
+    onCashChange((value) =>
+      Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, value + amount)),
+    );
+    setPendingInvestorOffer(null);
+    onBreaking(`${company.name} funding · company-specific capital credited.`);
     onHaptic?.(true);
   };
   const tax = calculateQuarterlyTaxEstimate(Math.max(0, hourlyIncome));
@@ -728,6 +785,7 @@ export default function BankScreen({
       {tab === "investors" && (
         <Investors
           companies={businessRegistry?.filter((item) => item.owned) || []}
+          ipoListings={ipoListings}
           state={state}
           onPitch={(round: InvestorRound, instrument: InvestorInstrument, companyId: string) =>
             pitch(round, instrument, companyId)
@@ -807,6 +865,55 @@ export default function BankScreen({
           business: state.businessCheckingBalance,
         }}
       />
+      <Modal
+        visible={Boolean(pendingInvestorOffer)}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setPendingInvestorOffer(null)}
+      >
+        <View style={styles.modalShade}>
+          <View style={styles.transferSheet}>
+            <View style={styles.rowBetween}>
+              <Text style={styles.cardTitle}>SELECT EQUITY ISSUER</Text>
+              <Pressable onPress={() => setPendingInvestorOffer(null)}>
+                <Text style={styles.close}>×</Text>
+              </Pressable>
+            </View>
+            <Text style={styles.muted}>
+              {pendingInvestorOffer
+                ? `${pendingInvestorOffer.title} · ${money(Number(pendingInvestorOffer.amount) || 0)} for 10% equity. Choose the specific private company that issues the stake.`
+                : ""}
+            </Text>
+            {(businessRegistry || [])
+              .filter(
+                (item) =>
+                  item.owned && ipoListings[item.id]?.stage !== "public",
+              )
+              .map((company) => (
+                <Pressable
+                  key={company.id}
+                  style={styles.listCard}
+                  onPress={() =>
+                    pendingInvestorOffer &&
+                    acceptInvestorOfferForCompany(pendingInvestorOffer, company)
+                  }
+                >
+                  <Text style={styles.cardTitle}>{company.name}</Text>
+                  <Text style={styles.muted}>
+                    Private company · {money(company.valuation)} valuation
+                  </Text>
+                </Pressable>
+              ))}
+            {!(businessRegistry || []).some(
+              (item) => item.owned && ipoListings[item.id]?.stage !== "public",
+            ) && (
+              <Text style={styles.muted}>
+                No eligible private company. Acquire a company first. Public companies cannot issue additional private equity.
+              </Text>
+            )}
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }
@@ -1437,7 +1544,7 @@ function Loans({
   );
 }
 
-function Investors({ companies = [], state, onPitch }: any) {
+function Investors({ companies = [], state, ipoListings = {}, onPitch }: any) {
   const [round, setRound] = useState<InvestorRound>("FRIENDS_FAMILY");
   const [instrument, setInstrument] = useState<InvestorInstrument>("SAFE");
   const [selectedCompanyId, setSelectedCompanyId] = useState("");
@@ -1449,10 +1556,13 @@ function Investors({ companies = [], state, onPitch }: any) {
         (item: any) => item.companyId === company.id,
       )
     : [];
-  const allocated = companyInvestors.reduce(
-    (sum: number, item: any) => sum + Number(item.equityPercent || 0),
-    0,
-  );
+  const listing = company ? ipoListings[company.id] : undefined;
+  const publicOwnership = listing?.stage === "public"
+    ? Math.max(0, Math.min(100, (Number(listing.publicShares) / Math.max(1, Number(listing.sharesOutstanding))) * 100))
+    : 0;
+  const ownership = company
+    ? companyEquitySummary(state.investors, company.id, publicOwnership)
+    : { founderPercent: 100, privateInvestorPercent: 0, publicFloatPercent: 0, totalPercent: 0, remainingPercent: 100 };
   return (
     <ScrollView style={styles.body} contentContainerStyle={styles.bodyContent}>
       <Text style={styles.sectionTitle}>
@@ -1476,8 +1586,8 @@ function Investors({ companies = [], state, onPitch }: any) {
             activeTextStyle={styles.tabTextActive}
           />
           <Card
-            title={`${company.name.toUpperCase()} · PRIVATE COMPANY`}
-            copy={`Company valuation ${money(company.valuation)} · operating net ${money(company.hourlyNet)}/game-day. Founder owns ${Math.max(0, 100 - allocated).toFixed(2)}% of ${company.name}; outside investors own ${allocated.toFixed(2)}%. This is this company's cap table, not your personal wallet or every business combined.`}
+            title={`${company.name.toUpperCase()} · ${listing?.stage === "public" ? "PUBLIC COMPANY" : "PRIVATE COMPANY"}`}
+            copy={`Company valuation ${money(company.valuation)} · operating net ${money(company.hourlyNet)}/game-day. Founder ${ownership.founderPercent.toFixed(2)}% · private investors ${ownership.privateInvestorPercent.toFixed(2)}% · public float ${ownership.publicFloatPercent.toFixed(2)}%. This is this company's cap table, not your personal wallet or every business combined.`}
           />
           {companyInvestors.map((item: any) => (
             <Card
@@ -1516,9 +1626,9 @@ function Investors({ companies = [], state, onPitch }: any) {
         activeTextStyle={styles.tabTextActive}
       />
       <Action
-        label={company ? `PITCH ${round.replace("_", " ")} FOR ${company.name.toUpperCase()}` : "ACQUIRE A COMPANY FIRST"}
-        disabled={!company}
-        onPress={() => company && onPitch(round, instrument, company.id)}
+        label={!company ? "ACQUIRE A COMPANY FIRST" : listing?.stage === "public" ? "PUBLIC COMPANY · PRIVATE ROUNDS CLOSED" : `PITCH ${round.replace("_", " ")} FOR ${company.name.toUpperCase()}`}
+        disabled={!company || listing?.stage === "public"}
+        onPress={() => company && listing?.stage !== "public" && onPitch(round, instrument, company.id)}
       />
       {state.investors.some((item: any) => !item.companyId) && (
         <Card

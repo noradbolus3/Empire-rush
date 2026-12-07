@@ -12,6 +12,7 @@ import {
   DEFAULT_TAXI_COMPANY,
   TaxiArea,
   TaxiCompanyState,
+  taxiAreaUnlocked,
   taxiCapacity,
   taxiHourlyEconomics,
   taxiVehicleCount,
@@ -92,6 +93,11 @@ export default function TaxiCompanyScreen({
       Alert.alert("INSUFFICIENT CASH", `${label} requires ${formatCurrency(cost)}.`);
   };
   const launch = () => {
+    if (!taxiAreaUnlocked(company?.depotLevel ?? 1, setupArea))
+      return Alert.alert(
+        "ROUTE LOCKED",
+        `${setupArea} routes require the corresponding depot expansion before launch.`,
+      );
     const vehicleKey = setupVehicle;
     const vehicleCost =
       vehicleKey === "economyTaxis"
@@ -142,6 +148,7 @@ export default function TaxiCompanyScreen({
           {page === "setup" ? (
             <SetupPage
               area={setupArea}
+              depotLevel={company?.depotLevel ?? 1}
               setArea={setSetupArea}
               vehicle={setupVehicle}
               setVehicle={setSetupVehicle}
@@ -177,6 +184,7 @@ export default function TaxiCompanyScreen({
 }
 function SetupPage({
   area,
+  depotLevel,
   setArea,
   vehicle,
   setVehicle,
@@ -184,6 +192,7 @@ function SetupPage({
   onLaunch,
 }: {
   area: TaxiArea;
+  depotLevel: number;
   setArea: (a: TaxiArea) => void;
   vehicle: "economyTaxis" | "electricTaxis" | "luxuryTaxis";
   setVehicle: (v: "economyTaxis" | "electricTaxis" | "luxuryTaxis") => void;
@@ -206,8 +215,12 @@ function SetupPage({
             <Choice
               key={item}
               title={item}
+              copy={taxiAreaUnlocked(depotLevel, item) ? undefined : `Locked · requires Depot Level ${item === "Harbor District" ? 2 : 3}`}
               selected={area === item}
-              onPress={() => setArea(item)}
+              disabled={!taxiAreaUnlocked(depotLevel, item)}
+              onPress={() => {
+                if (taxiAreaUnlocked(depotLevel, item)) setArea(item);
+              }}
             />
           ))}
         </View>
@@ -562,16 +575,19 @@ function Choice({
   copy,
   selected,
   onPress,
+  disabled = false,
 }: {
   title: string;
   copy?: string;
   selected: boolean;
   onPress: () => void;
+  disabled?: boolean;
 }) {
   return (
     <Pressable
       onPress={onPress}
-      style={[styles.choice, selected && styles.choiceSelected]}
+      disabled={disabled}
+      style={[styles.choice, selected && styles.choiceSelected, disabled && styles.disabled]}
     >
       <View style={{ flex: 1 }}>
         <Text style={styles.choiceTitle}>{title}</Text>

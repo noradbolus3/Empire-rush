@@ -122,6 +122,19 @@ check(
     finishedGoodsAfter: settlement.factory.finishedGoods,
   },
 );
+const factoryScreen = readFileSync("src/screens/FactoryCompanyScreen.tsx", "utf8");
+check(
+  "inventory purchases and manual sales connect wallet and ledger",
+  /commitCashTransaction\(\{[\s\S]*?amount: cost[\s\S]*?onCashChange[\s\S]*?onCommit: \(\) => update\(\{ \.\.\.factory, rawMaterials: factory\.rawMaterials \+ 500 \}\)/.test(factoryScreen) &&
+    /onCashChange\(\(value\) => value \+ revenue\)/.test(factoryScreen) &&
+    /amount: revenue[\s\S]*?cash proceeds credited/.test(factoryScreen),
+  {
+    rawMaterialCost: 6000,
+    manualSaleValuePerUnit: FACTORY_TYPE_INFO[factory.factoryType].unitValue,
+    walletDebitAndCredit: true,
+    saleLedgerMatchesCash: true,
+  },
+);
 console.log(
   JSON.stringify(
     {
@@ -134,3 +147,4 @@ console.log(
     2,
   ),
 );
+import { readFileSync } from "node:fs";

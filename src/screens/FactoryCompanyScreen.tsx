@@ -1,5 +1,6 @@
 import { designSystem } from "../theme/designSystem";
 import { commitCashTransaction } from "../engine/transactionGateway";
+import { clearSpendLock, tryAcquireSpendLock } from "../engine/walletGuard";
 import React, { useState } from "react";
 import {
   Alert,
@@ -174,6 +175,7 @@ export default function FactoryCompanyScreen({
             <Inventory
               factory={current}
               cash={cash}
+              onCashChange={onCashChange}
               update={update}
               onLedger={onLedger}
             />
@@ -443,11 +445,13 @@ function Employees({
 function Inventory({
   factory,
   cash,
+  onCashChange,
   update,
   onLedger,
 }: {
   factory: FactoryCompanyState;
   cash: number;
+  onCashChange: React.Dispatch<React.SetStateAction<number>>;
   update: (next: FactoryCompanyState) => void;
   onLedger?: (entry: BankLedgerEntry) => void;
 }) {
@@ -456,15 +460,26 @@ function Inventory({
     const cost = 6000;
     if (cash < cost)
       return Alert.alert("INSUFFICIENT CASH", "Raw materials require $6,000.");
-    update({ ...factory, rawMaterials: factory.rawMaterials + 500 });
-    onLedger?.({
-      id: `factory-raw-${Date.now()}`,
-      kind: "PURCHASE",
-      label: "Factory raw materials",
-      amount: -cost,
-      timestamp: Date.now(),
-      detail: "+500 raw material units",
+    const timestamp = Date.now();
+    const result = commitCashTransaction({
+      key: `factory:${factory.id}:raw-materials`,
+      cash,
+      amount: cost,
+      onCashChange,
+      onLedger,
+      ledgerEntry: {
+        id: `factory-raw-${timestamp}`,
+        kind: "PURCHASE",
+        label: "Factory raw materials",
+        amount: -cost,
+        timestamp,
+        detail: "+500 raw material units",
+      },
+      onCommit: () => update({ ...factory, rawMaterials: factory.rawMaterials + 500 }),
+      now: timestamp,
     });
+    if (!result.accepted && result.reason === "insufficient-funds")
+      Alert.alert("INSUFFICIENT CASH", "Raw materials require $6,000.");
   };
   const produce = () => {
     const units = Math.min(
@@ -490,20 +505,25 @@ function Inventory({
     if (units < 1)
       return Alert.alert("NO FINISHED GOODS", "Run a production batch first.");
     const revenue = units * info.unitValue * factory.demandIndex;
+    const key = `factory:${factory.id}:inventory-sale`;
+    const timestamp = Date.now();
+    if (!tryAcquireSpendLock(key, timestamp)) return;
     update({
       ...factory,
       finishedGoods: factory.finishedGoods - units,
       totalSales: factory.totalSales + revenue,
       lastRevenue: revenue,
     });
+    onCashChange((value) => value + revenue);
     onLedger?.({
-      id: `factory-sale-${Date.now()}`,
+      id: `factory-sale-${timestamp}`,
       kind: "BUSINESS_REVENUE",
       label: "Factory products sold",
       amount: revenue,
-      timestamp: Date.now(),
-      detail: `${Math.floor(units)} ${info.product}`,
+      timestamp,
+      detail: `${Math.floor(units)} ${info.product} · cash proceeds credited`,
     });
+    setTimeout(() => clearSpendLock(key), 350);
   };
   return (
     <Section

@@ -12,8 +12,8 @@ import type { BankLedgerEntry } from "../types/bank";
 import {
   DEFAULT_DEALERSHIP,
   DealershipState,
+  dealershipManualSellTick,
   dealershipLevelFor,
-  dealershipSellTick,
 } from "../types/dealership";
 import { formatCurrency } from "../utils/formatCurrency";
 import { SpecializedBusinessShell } from "../components/business/SpecializedBusinessShell";
@@ -100,31 +100,34 @@ export default function CarDealershipScreen({
   };
   const buyVehicle = (premium = false) =>
     spend(
-      premium ? 42000 : 18000,
+      premium ? 24000 : 13000,
       premium ? "Premium vehicle purchased" : "Starter vehicle purchased",
       {
         ...current,
         inventory: current.inventory + 1,
         premiumVehicles: current.premiumVehicles + (premium ? 1 : 0),
+        premiumInventory: (current.premiumInventory ?? 0) + (premium ? 1 : 0),
       },
     );
   const sellVehicle = () => {
     if (!tryAcquireSpendLock("dealership:sale")) return;
-    const r = dealershipSellTick(current);
+    const r = dealershipManualSellTick(current);
     if (!r.sold)
       return Alert.alert(
         "NO VEHICLE READY",
         "Purchase inventory before serving the next customer.",
       );
     update(r.dealership);
-    onCashChange((v) => v + r.profit);
+    // Vehicle inventory was paid for when it was bought; credit gross sale
+    // proceeds here so the acquisition cost is counted exactly once.
+    onCashChange((v) => v + r.revenue);
     onLedger?.({
       id: `dealership-sale-${Date.now()}`,
       kind: "BUSINESS_REVENUE",
       label: "Dealership vehicle sale",
-      amount: r.profit,
+      amount: r.revenue,
       timestamp: Date.now(),
-      detail: `Revenue ${formatCurrency(r.revenue)}`,
+      detail: `${formatCurrency(r.revenue)} proceeds · ${formatCurrency(r.profit)} profit after inventory cost`,
     });
   };
   return (
@@ -296,13 +299,13 @@ function Inventory({
       <Metric label="Premium vehicles" value={`${c.premiumVehicles}`} />
       <Action
         title="BUY STARTER VEHICLE"
-        copy="$18,000 · +1 inventory car"
+        copy="$13,000 inventory cost · standard car"
         image={inventory}
         onPress={() => buy(false)}
       />
       <Action
         title="BUY PREMIUM VEHICLE"
-        copy="$42,000 · +1 premium car"
+        copy="$24,000 inventory cost · +1 premium car"
         image={inventory}
         onPress={() => buy(true)}
       />

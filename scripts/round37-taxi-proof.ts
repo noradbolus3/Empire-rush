@@ -1,4 +1,5 @@
-import { DEFAULT_TAXI_COMPANY, taxiCapacity, taxiHourlyEconomics, taxiSettlementTick, taxiVehicleCount, TaxiCompanyState } from "../src/types/taxi";
+import { readFileSync } from "node:fs";
+import { DEFAULT_TAXI_COMPANY, taxiAreaUnlocked, taxiCapacity, taxiHourlyEconomics, taxiSettlementTick, taxiVehicleCount, TaxiCompanyState } from "../src/types/taxi";
 
 const out: Record<string, unknown>[] = [];
 const assert = (label: string, condition: boolean, raw: Record<string, unknown>) => {
@@ -37,6 +38,16 @@ assert("fleet and workforce", taxiVehicleCount(withFleet) === 2 && withFleet.dri
 
 const expanded = { ...withFleet, depotLevel: 2 as const, expansionLevel: 2, area: "Harbor District" as const };
 assert("expansion", taxiCapacity(expanded) === 20 && expanded.area === "Harbor District", { depotLevel: expanded.depotLevel, capacity: taxiCapacity(expanded), area: expanded.area, expansionCost: 25000 });
+assert("route unlock progression", taxiAreaUnlocked(1, "Central City") && !taxiAreaUnlocked(1, "Harbor District") && !taxiAreaUnlocked(1, "Airport Corridor") && taxiAreaUnlocked(2, "Harbor District") && !taxiAreaUnlocked(2, "Airport Corridor") && taxiAreaUnlocked(3, "Airport Corridor"), {
+  level1: { city: taxiAreaUnlocked(1, "Central City"), harbor: taxiAreaUnlocked(1, "Harbor District"), airport: taxiAreaUnlocked(1, "Airport Corridor") },
+  level2: { harbor: taxiAreaUnlocked(2, "Harbor District"), airport: taxiAreaUnlocked(2, "Airport Corridor") },
+  level3Airport: taxiAreaUnlocked(3, "Airport Corridor"),
+});
+const taxiScreen = readFileSync("src/screens/TaxiCompanyScreen.tsx", "utf8");
+assert("route UI and launch guards", /disabled={!taxiAreaUnlocked\(depotLevel, item\)}/.test(taxiScreen) && /if \(!taxiAreaUnlocked\(company\?\.depotLevel \?\? 1, setupArea\)\)/.test(taxiScreen), {
+  disabledOptions: true,
+  launchValidation: true,
+});
 
 const reloaded = JSON.parse(JSON.stringify(expanded)) as TaxiCompanyState;
 assert("save and reload", reloaded.id === expanded.id && reloaded.area === expanded.area && reloaded.completedRides === expanded.completedRides, {

@@ -97,6 +97,9 @@ import {
   applyTrade,
   isDuplicateTrade,
   previewTrade,
+  reserveOpenBuyOrderCash,
+  reserveOpenBuyOrderShares,
+  reserveOpenSellOrderShares,
 } from "./src/engine/tradeEngine";
 import {
   capTradeHistory,
@@ -141,6 +144,7 @@ import {
 } from "./src/engine/financialCore";
 import { buildCanonicalBusinessRegistry, canonicalActiveCount, canonicalProjectedHourlyNet } from "./src/engine/canonicalBusinessRegistry";
 import { completeIPOTransaction } from "./src/engine/ipoCompletion";
+import { companyPrivateEquityPercent } from "./src/engine/companyEquity";
 import { normalizeIPOState } from "./src/engine/ipoState";
 import { designSystem } from "./src/theme/designSystem";
 import { APP_TABS, type AppTab } from "./src/navigation/navigationContract";
@@ -1098,20 +1102,57 @@ function AppContent() {
     let cashCursor = cash;
     let holdingsCursor = { ...holdings };
     const settled: LimitOrder[] = [];
+    const settledOrderIds = new Set<string>();
     const records: TradeRecord[] = [];
     for (const order of matched.fills) {
       const asset = assets.find((item) => item.id === order.assetId);
       if (!asset) continue;
+      const reservedCashForOtherOrders =
+        order.side === "BUY"
+          ? reserveOpenBuyOrderCash(
+              limitOrders.filter(
+                (candidate) =>
+                  candidate.id !== order.id &&
+                  !settledOrderIds.has(candidate.id),
+              ),
+            )
+          : 0;
+      const reservedSharesForOtherOrders =
+        order.side === "BUY" && asset.isPlayerCompany
+          ? reserveOpenBuyOrderShares(
+              limitOrders.filter(
+                (candidate) =>
+                  candidate.id !== order.id &&
+                  !settledOrderIds.has(candidate.id),
+              ),
+              asset.id,
+            )
+          : 0;
+      const reservedSellSharesForOtherOrders =
+        order.side === "SELL"
+          ? reserveOpenSellOrderShares(
+              limitOrders.filter(
+                (candidate) =>
+                  candidate.id !== order.id &&
+                  !settledOrderIds.has(candidate.id),
+              ),
+              asset.id,
+            )
+          : 0;
       const result = applyTrade(
         asset,
         order.side,
         order.quantity,
         cashCursor,
         holdingsCursor[order.assetId],
+        reservedSharesForOtherOrders,
+        reservedCashForOtherOrders,
+        reservedSellSharesForOtherOrders,
       );
       if (!result) continue;
       cashCursor = result.cash;
       holdingsCursor = { ...holdingsCursor, [order.assetId]: result.holding };
+      settledOrderIds.add(order.id);
       settled.push(order);
       records.push({
         id: `trade-${systemTimeMs}-${order.id}`,
@@ -1134,18 +1175,23 @@ function AppContent() {
     }
     const settledIds = new Set(settled.map((order) => order.id));
     setLimitOrders(
-      matched.orders.map((order) =>
-        settledIds.has(order.id)
-          ? {
-              ...order,
-              status: "FILLED" as const,
-              filledAt: systemTimeMs,
-              filledPrice: records.find((record) =>
-                record.id.endsWith(order.id),
-              )?.price,
-            }
-          : order,
-      ),
+      matched.orders.map((order) => {
+        if (settledIds.has(order.id))
+          return {
+            ...order,
+            status: "FILLED" as const,
+            filledAt: systemTimeMs,
+            filledPrice: records.find((record) =>
+              record.id.endsWith(order.id),
+            )?.price,
+          };
+        // The price condition can be met while the order is no longer affordable
+        // or exceeds the remaining float (e.g. after other same-tick fills).
+        // Do not mark an unexecuted order as filled; leave it open for retry/cancel.
+        return matched.fills.some((fill) => fill.id === order.id)
+          ? { ...order, status: "OPEN" as const, filledAt: undefined, filledPrice: undefined }
+          : order;
+      }),
     );
     guardedSetCash(sanitizeCash(cashCursor));
     setHoldings(holdingsCursor);
@@ -1158,6 +1204,16 @@ function AppContent() {
             ? Math.max(0, record.realizedPnl)
             : record.notional,
         category: "other",
+      }),
+    );
+    records.forEach((record) =>
+      postLedger({
+        id: `ledger-trade-${record.id}`,
+        kind: "TRADE",
+        label: `${record.side} ${record.name} · limit fill`,
+        amount: record.side === "BUY" ? -record.notional : record.notional,
+        timestamp: record.timestamp,
+        detail: `${record.quantity} units at ${money(record.price)} · realized P/L ${money(record.realizedPnl)}`,
       }),
     );
     setTimeout(() => {
@@ -1446,6 +1502,17 @@ function AppContent() {
       ipoCompletionLocks.current.delete(listing.companyId);
       return;
     }
+    const privateEquity = companyPrivateEquityPercent(
+      bankState.investors,
+      listing.companyId,
+    );
+    if (privateEquity > 0) {
+      ipoCompletionLocks.current.delete(listing.companyId);
+      return Alert.alert(
+        "PRIVATE INVESTORS REMAIN",
+        `This company already has ${privateEquity.toFixed(2)}% private investor equity. Public listing is paused to prevent total ownership from exceeding 100%; a buyout/conversion option is not yet supported.`,
+      );
+    }
     const transaction = completeIPOTransaction({
       listing,
       listings: ipoListingsRef.current,
@@ -1511,6 +1578,14 @@ function AppContent() {
           order.status === "OPEN",
       )
       .reduce((sum, order) => sum + order.quantity, 0);
+    const reservedBuy = limitOrders
+      .filter(
+        (order) =>
+          order.assetId === asset.id &&
+          order.side === "BUY" &&
+          order.status === "OPEN",
+      )
+      .reduce((sum, order) => sum + order.quantity, 0);
     if (!Number.isFinite(safeQuantity) || safeQuantity <= 0 || safePrice <= 0)
       return Alert.alert(
         "ORDER REJECTED",
@@ -1521,10 +1596,23 @@ function AppContent() {
         "ORDER REJECTED",
         `Only ${(current.shares - reservedSell).toFixed(asset.kind === "CRYPTO" ? 6 : 0)} units are available after open sell orders.`,
       );
-    if (side === "BUY" && cash < safeQuantity * safePrice)
+    const reservedBuyCash = limitOrders
+      .filter((order) => order.side === "BUY" && order.status === "OPEN")
+      .reduce((sum, order) => sum + order.quantity * order.limitPrice, 0);
+    if (side === "BUY" && cash < reservedBuyCash + safeQuantity * safePrice)
       return Alert.alert(
         "ORDER REJECTED",
-        "This limit order must be fully cash-covered.",
+        "This limit order and your other open buy orders must be fully cash-covered.",
+      );
+    if (
+      side === "BUY" &&
+      asset.isPlayerCompany &&
+      Number.isFinite(asset.maxShares) &&
+      (current.shares + reservedBuy + safeQuantity > Number(asset.maxShares))
+    )
+      return Alert.alert(
+        "ORDER REJECTED",
+        "This order exceeds the remaining public share float, including your other open buy orders.",
       );
     const order: LimitOrder = {
       id: `limit-${Date.now()}-${asset.id}`,
@@ -1581,12 +1669,31 @@ function AppContent() {
     )
       return;
     tradeLock.current = true;
-    const result = applyTrade(asset, side, quantity, cash, holdings[asset.id]);
+    const reservedBuyShares =
+      side === "BUY" && asset.isPlayerCompany
+        ? reserveOpenBuyOrderShares(limitOrders, asset.id)
+        : 0;
+    const reservedBuyCash =
+      side === "BUY" ? reserveOpenBuyOrderCash(limitOrders) : 0;
+    const reservedSellShares =
+      side === "SELL"
+        ? reserveOpenSellOrderShares(limitOrders, asset.id)
+        : 0;
+    const result = applyTrade(
+      asset,
+      side,
+      quantity,
+      cash,
+      holdings[asset.id],
+      reservedBuyShares,
+      reservedBuyCash,
+      reservedSellShares,
+    );
     if (!result) {
       tradeLock.current = false;
       return Alert.alert(
         "ORDER REJECTED",
-        previewTrade(asset, side, quantity, cash, holdings[asset.id]).reason ||
+        previewTrade(asset, side, quantity, cash, holdings[asset.id], reservedBuyShares, reservedBuyCash, reservedSellShares).reason ||
           "Check cash and position size.",
       );
     }
@@ -1626,13 +1733,11 @@ function AppContent() {
     setTradeHistory((previous) => capTradeHistory([...previous, record]));
     postLedger({
       id: `ledger-trade-${record.id}`,
-      kind: (side === "BUY"
-        ? "TRADE"
-        : "CAPITAL_GAIN") as BankLedgerEntry["kind"],
+      kind: "TRADE",
       label: `${side} ${asset.name}`,
-      amount: side === "BUY" ? -result.total : result.realizedPnl,
+      amount: side === "BUY" ? -result.total : result.total,
       timestamp,
-      detail: `${record.quantity} units at ${money(result.price)}`,
+      detail: `${record.quantity} units at ${money(result.price)} · realized P/L ${money(result.realizedPnl)}`,
     });
     if (side === "SELL")
       setBankState((previous) => ({
@@ -1683,7 +1788,7 @@ function AppContent() {
     );
     pushIncomeEvent({
       source: `${side} ${asset.symbol}`,
-      amount: result.realizedPnl > 0 ? result.realizedPnl : result.total,
+      amount: side === "SELL" ? result.total : result.total,
       category: "other",
     });
     setHeadline(
@@ -1923,6 +2028,7 @@ function AppContent() {
                   state={bankState}
                   businesses={businesses}
                   businessRegistry={businessRegistry}
+                  ipoListings={ipoListings}
                   gameDayCounter={gameDayCounter}
                   onStateChange={handleBankStateChange}
                   onCashChange={guardedSetCash}

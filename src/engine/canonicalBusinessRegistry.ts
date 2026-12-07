@@ -67,6 +67,8 @@ export type CanonicalBusiness = {
   hourlyNet: number;
   /** Realized foreground amount waiting for the next central settlement. */
   pendingSettlementAmount: number;
+  /** Actual cash credited at settlement when it differs from net operating income. */
+  settlementCashflow?: number;
   /** Asset value attributable to this record, excluding cash and debt. */
   assetValue: number;
   /** Initial acquisition/investment capital attributed to this company. */
@@ -111,8 +113,10 @@ export function advanceSpecializedBusinessSources(
     next.factoryCompany = factorySettlementTick(sources.factoryCompany).factory;
   if (sources.constructionCompany)
     next.constructionCompany = constructionTick(sources.constructionCompany).company;
-  if (sources.dealership)
-    next.dealership = dealershipSellTick(sources.dealership).dealership;
+  if (sources.dealership) {
+    const advanced = dealershipSellTick(sources.dealership).dealership;
+    next.dealership = { ...advanced, pendingSettlementProfit: 0 };
+  }
   if (sources.softwareCompany)
     next.softwareCompany = softwareSettlementTick(sources.softwareCompany).company;
   return next;
@@ -300,6 +304,10 @@ function constructionRecord(state: ConstructionCompanyState): CanonicalBusiness 
 
 function dealershipRecord(state: DealershipState): CanonicalBusiness {
   const tick = dealershipSellTick(state);
+  const pendingManualProfit = nonNegative(state.pendingSettlementProfit);
+  const premiumStock = Number.isFinite(state.premiumInventory)
+    ? Math.max(0, Math.min(state.inventory, Number(state.premiumInventory)))
+    : Math.min(state.inventory, Math.max(0, state.premiumVehicles));
   const owned = state.status === "operating" || state.showroomSize > 0 || state.cashInvested > 0;
   return record({
     id: state.id,
@@ -309,9 +317,11 @@ function dealershipRecord(state: DealershipState): CanonicalBusiness {
     operating: state.status === "operating",
     hourlyRevenue: tick.revenue,
     hourlyExpenses: tick.cost,
-    hourlyNet: tick.profit,
-    pendingSettlementAmount: 0,
-    assetValue: state.cashInvested + state.inventory * 18000 + state.showroomSize * 100000,
+    hourlyNet: tick.profit + pendingManualProfit,
+    pendingSettlementAmount:
+      pendingManualProfit > 0 ? tick.profit + pendingManualProfit : 0,
+    settlementCashflow: tick.revenue,
+    assetValue: state.cashInvested + state.inventory * 13000 + premiumStock * 11000 + state.showroomSize * 100000,
     consolidatesOtherBusinesses: false,
     source: "specialized-state",
   });
@@ -529,6 +539,22 @@ export function canonicalSettlementRevenue(registry: CanonicalBusiness[]): numbe
     .reduce(
       (sum, item) =>
         sum + (item.pendingSettlementAmount > 0 ? item.pendingSettlementAmount : item.hourlyNet),
+      0,
+    );
+}
+
+/** Cash actually received at settlement; defaults to the established net-cashflow rule. */
+export function canonicalSettlementCashflow(registry: CanonicalBusiness[]): number {
+  return registry
+    .filter((item) => item.owned && item.operating)
+    .reduce(
+      (sum, item) =>
+        sum +
+        (Number.isFinite(item.settlementCashflow)
+          ? Number(item.settlementCashflow)
+          : item.pendingSettlementAmount > 0
+            ? item.pendingSettlementAmount
+            : item.hourlyNet),
       0,
     );
 }

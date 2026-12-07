@@ -1,5 +1,6 @@
 import { LimitOrder, PortfolioPoint } from '../types/market';
 import { applyScheduledEvent, scheduledEventForTick } from './marketEventEngine';
+import { executionPrice } from './tradeEngine';
 
 export type MarketSector = 'TECH' | 'ENERGY' | 'PHARMA' | 'MOBILITY' | 'BANKING' | 'RETAIL' | 'CRYPTO' | 'AEROSPACE' | 'MEDIA' | 'REAL_ESTATE' | 'CONSUMER' | 'AI_CHIP' | 'CONSUMER_TECH' | 'ELECTRONICS' | 'SOFTWARE' | 'SOCIAL_TECH' | 'FINTECH' | 'PAYMENTS' | 'FINANCE' | 'TRAVEL';
 export type MarketAsset = { id: string; symbol: string; name: string; kind: 'STOCK' | 'CRYPTO'; price: number; change: number; dividend: number; volatility: number; history: number[]; sector?: MarketSector; maxShares?: number; isPlayerCompany?: boolean };
@@ -144,9 +145,10 @@ export function matchLimitOrders<T extends MarketAsset>(assets: T[], orders: Lim
     if (order.status !== 'OPEN') return order;
     const asset = assets.find(item => item.id === order.assetId);
     if (!asset) return order;
-    const canFill = order.side === 'BUY' ? asset.price <= order.limitPrice : asset.price >= order.limitPrice;
+    const filledPrice = executionPrice(asset, order.side, order.quantity);
+    const canFill = order.side === 'BUY' ? filledPrice <= order.limitPrice : filledPrice >= order.limitPrice;
     if (!canFill) return order;
-    const filled = { ...order, status: 'FILLED' as const, filledAt: timestamp, filledPrice: asset.price };
+    const filled = { ...order, status: 'FILLED' as const, filledAt: timestamp, filledPrice };
     fills.push(filled);
     return filled;
   });
