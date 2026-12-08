@@ -18,6 +18,7 @@ import {
   achievementIds,
   addLedger,
   BANK_SETTLEMENT_MS,
+  EARLY_PAYOFF_FEE_RATE,
   bankApr,
   bankEventForTick,
   bankTier,
@@ -36,13 +37,18 @@ import {
   money,
   monthlyPayment,
   openDeposit,
-  payOffLoan,
   withdrawDeposit,
   progressiveFederalTax,
   totalDebt,
   totalDebtCap,
   underwriteLoan,
 } from "../engine/bankEngine";
+import {
+  applyLoanPayment,
+  getAutomaticPaymentRequest,
+  getInstallmentSnapshot,
+  getLoanPayoffAmount,
+} from "../engine/loanPaymentEngine";
 import {
   BankState,
   BankTab,
@@ -171,6 +177,7 @@ type Props = {
   onBreaking: (message: string) => void;
   onHaptic?: (success?: boolean) => void;
 };
+type BankAccountKey = "checking" | "savings" | "business" | `company:${string}`;
 type BankExpansionState = {
   headquartersLevel?: number;
   employeeCount?: number;
@@ -250,12 +257,25 @@ export default function BankScreen({
   };
   const [transferOpen, setTransferOpen] = useState(false);
   const [transferAmount, setTransferAmount] = useState("500");
-  const [transferFrom, setTransferFrom] = useState<
-    "checking" | "savings" | "business"
-  >("checking");
-  const [transferTo, setTransferTo] = useState<
-    "checking" | "savings" | "business"
-  >("savings");
+  const [manualPaymentAmounts, setManualPaymentAmounts] = useState<Record<string, string>>({});
+  const [transferFrom, setTransferFrom] = useState<BankAccountKey>("checking");
+  const [transferTo, setTransferTo] = useState<BankAccountKey>("savings");
+  const knownCompanyIds = new Set((businessRegistry || []).filter((item) => item.owned).map((item) => item.id));
+  const transferAccounts = [
+    { id: "checking" as const, name: "Founder Checking", balance: cash },
+    { id: "savings" as const, name: "Founder Savings", balance: state.savingsBalance },
+    { id: "business" as const, name: "Legacy / Unassigned Business Checking", balance: state.businessCheckingBalance },
+    ...(businessRegistry || []).filter((item) => item.owned).map((item) => ({
+      id: `company:${item.id}` as BankAccountKey,
+      name: item.name,
+      balance: Math.max(0, Number(state.companyTreasuries?.[item.id]) || 0),
+    })),
+    ...Object.entries(state.companyTreasuries || {}).filter(([id]) => !knownCompanyIds.has(id)).map(([id, balance]) => ({
+      id: `company:${id}` as BankAccountKey,
+      name: businessRegistry?.find((item) => item.id === id)?.name || state.loans.find((loan) => loan.borrowerBusinessId === id)?.borrowerBusinessName || id,
+      balance: Math.max(0, Number(balance) || 0),
+    })),
+  ];
   const confirmTransfer = () => setTransferOpen(true);
   const executeTransfer = () => {
     const amount = Math.max(
@@ -267,39 +287,37 @@ export default function BankScreen({
         "TRANSFER UNAVAILABLE",
         "Enter a positive amount and choose two different accounts.",
       );
-    const balances = {
-      checking: cash,
-      savings: state.savingsBalance,
-      business: state.businessCheckingBalance,
-    };
-    if (amount > balances[transferFrom])
+    const balances = Object.fromEntries(transferAccounts.map((account) => [account.id, account.balance])) as Record<BankAccountKey, number>;
+    const source = balances[transferFrom] || 0;
+    const fromName = transferAccounts.find((item) => item.id === transferFrom)?.name || "Source account";
+    const toName = transferAccounts.find((item) => item.id === transferTo)?.name || "Destination account";
+    if (amount > source)
       return Alert.alert(
         "TRANSFER DECLINED",
-        `Available ${transferFrom}: ${money(balances[transferFrom])}.`,
+        `Available in ${fromName}: ${money(source)}.`,
       );
-    const nextBalances = {
-      ...balances,
-      [transferFrom]: balances[transferFrom] - amount,
-      [transferTo]: balances[transferTo] + amount,
-    };
-    update(
-      addLedger(
-        {
-          ...state,
-          savingsBalance: nextBalances.savings,
-          businessCheckingBalance: nextBalances.business,
-        },
-        "TRANSFER",
-        `${transferFrom} to ${transferTo}`,
-        amount,
-        Date.now(),
-        "Confirmed internal transfer",
-      ),
-    );
-    onCashChange(nextBalances.checking);
+    const nextBalances = { ...balances, [transferFrom]: source - amount, [transferTo]: (balances[transferTo] || 0) + amount };
+    const treasury: Record<string, number> = { ...(state.companyTreasuries || {}) };
+    let checkingBalance = cash;
+    let savingsBalance = state.savingsBalance;
+    let legacyBusinessBalance = state.businessCheckingBalance;
+    for (const [key, value] of Object.entries(nextBalances) as [BankAccountKey, number][]) {
+      if (key === "checking") checkingBalance = value;
+      else if (key === "savings") savingsBalance = value;
+      else if (key === "business") legacyBusinessBalance = value;
+      else treasury[key.slice("company:".length)] = Math.max(0, value);
+    }
+    const timestamp = Date.now();
+    const transactionId = `transfer-${timestamp}-${state.ledger.length}`;
+    const legs: BankLedgerEntry[] = [
+      { id: `${transactionId}-debit`, kind: "TRANSFER", label: `${fromName} → ${toName}`, amount: -amount, timestamp, detail: `Transfer debit · ${fromName} to ${toName}` },
+      { id: `${transactionId}-credit`, kind: "TRANSFER", label: `${fromName} → ${toName}`, amount, timestamp, detail: `Transfer credit · ${fromName} to ${toName}` },
+    ];
+    update({ ...state, savingsBalance, businessCheckingBalance: legacyBusinessBalance, companyTreasuries: treasury, ledger: [...state.ledger, ...legs].slice(-200) });
+    if (checkingBalance !== cash) onCashChange(checkingBalance);
     setTransferOpen(false);
     onBreaking(
-      `Bank transfer completed · ${money(amount)} moved to ${transferTo}.`,
+      `Bank transfer completed · ${money(amount)} moved to ${toName}.`,
     );
     onHaptic?.(true);
   };
@@ -363,6 +381,13 @@ export default function BankScreen({
               {
                 ...state,
                 loans: [...state.loans, loan],
+                companyTreasuries: {
+                  ...(state.companyTreasuries || {}),
+                  [borrowerBusiness.id]: Math.max(
+                    0,
+                    Number(state.companyTreasuries?.[borrowerBusiness.id]) || 0,
+                  ) + loan.principal - loan.originationFee,
+                },
                 lastLoanOriginationSettlement: settlementNumber,
                 ficoScore: Math.max(300, state.ficoScore - 4),
               },
@@ -370,7 +395,7 @@ export default function BankScreen({
               `${spec.name} funded`,
               decision.amount,
               Date.now(),
-              `Business loan · borrower ${borrowerBusiness.name}`,
+              `Business loan · borrower ${borrowerBusiness.name} · gross principal; net proceeds go to its named treasury`,
             );
             const next = addLedger(
               withLoanProceeds,
@@ -381,14 +406,8 @@ export default function BankScreen({
               "Loan origination fee withheld from funded proceeds",
             );
             update(next);
-            onCashChange((value) =>
-              Math.min(
-                Number.MAX_SAFE_INTEGER,
-                Math.max(0, value + decision.amount - loan.originationFee),
-              ),
-            );
             onBreaking(
-              `Loan approved for ${borrowerBusiness.name} · ${spec.name} credited ${money(decision.amount)}.`,
+              `Loan approved · ${money(loan.principal - loan.originationFee)} net proceeds credited to ${borrowerBusiness.name} Treasury.`,
             );
             onHaptic?.(true);
             if (!state.achievements.includes("FIRST_LOAN"))
@@ -398,16 +417,57 @@ export default function BankScreen({
       ],
     );
   };
-  const prepayLoan = (loanId: string) => {
-    const result = payOffLoan(state, loanId, cash, Date.now());
-    if (!result.ok) return Alert.alert("PAY OFF DECLINED", result.reason);
-    update(result.state);
-    onCashChange(result.cash);
+  const payLoan = (loanId: string, requestedAmount: number, payoff = false) => {
+    const loan = state.loans.find((item) => item.id === loanId);
+    if (!loan || !isActiveLoan(loan))
+      return Alert.alert("PAYMENT UNAVAILABLE", "This loan is no longer active.");
+    const companyId = typeof loan.borrowerBusinessId === "string" ? loan.borrowerBusinessId : null;
+    const accountBalance = companyId
+      ? Math.max(0, Number(state.companyTreasuries?.[companyId]) || 0)
+      : Math.max(0, cash);
+    const paymentAmount = payoff
+      ? getLoanPayoffAmount(loan, gameDayCounter)
+      : Math.max(0, Number(requestedAmount) || 0);
+    const fee = payoff ? Number((Math.max(0, loan.balance) * EARLY_PAYOFF_FEE_RATE).toFixed(2)) : 0;
+    const debit = Number((paymentAmount + fee).toFixed(2));
+    if (paymentAmount <= 0)
+      return Alert.alert("NO PAYMENT DUE", "Enter a positive custom amount or wait until the installment is due.");
+    if (debit > accountBalance)
+      return Alert.alert(
+        "PAYMENT DECLINED",
+        `Need ${money(debit - accountBalance)} more in ${companyId ? "the borrower company's Treasury" : "Founder Checking"}. Company loans never debit another account.`,
+      );
+    const result = applyLoanPayment(loan, paymentAmount, gameDayCounter);
+    if (result.amountApplied <= 0)
+      return Alert.alert("PAYMENT DECLINED", "No amount could be applied to this loan.");
+    const timestamp = Date.now();
+    let next = {
+      ...state,
+      loans: state.loans.map((item) => item.id === loanId ? result.loan : item),
+      ...(companyId
+        ? { companyTreasuries: { ...(state.companyTreasuries || {}), [companyId]: Number((accountBalance - debit).toFixed(2)) } }
+        : {}),
+    };
+    next = addLedger(
+      next,
+      "EMI",
+      payoff ? `${loan.name} payoff` : `${loan.name} manual payment`,
+      -result.amountApplied,
+      timestamp,
+      `Interest ${money(result.interestPaid)} · principal ${money(result.principalPaid)} · ${companyId ? `paid from ${loan.borrowerBusinessName || companyId} Treasury` : "paid from Founder Checking"}${result.remainingInstallment > 0 ? ` · installment remainder ${money(result.remainingInstallment)}` : ""}`,
+    );
+    if (fee > 0)
+      next = addLedger(next, "FEE", `${loan.name} early payoff fee`, -fee, timestamp, "1% early-payoff fee; principal payment is recorded separately");
+    update(next);
+    if (!companyId) onCashChange(accountBalance - debit);
     onBreaking(
-      `${state.loans.find((item) => item.id === loanId)?.name || "Loan"} paid off in full · collateral unlocked.`,
+      payoff
+        ? `${loan.name} paid off · ${companyId ? `${loan.borrowerBusinessName || companyId} Treasury` : "Founder Checking"} debited ${money(debit)}.`
+        : `${money(result.amountApplied)} payment applied to ${loan.name} · interest first, then principal.`,
     );
     onHaptic?.(true);
   };
+  const prepayLoan = (loanId: string) => payLoan(loanId, 0, true);
   const pitch = (
     round: InvestorRound,
     instrument: InvestorInstrument,
@@ -760,6 +820,7 @@ export default function BankScreen({
         <Accounts
           cash={cash}
           state={state}
+          businessRegistry={businessRegistry || []}
           onTransfer={confirmTransfer}
           onStateChange={update}
         />
@@ -770,9 +831,13 @@ export default function BankScreen({
           netWorth={netWorth}
           hourlyIncome={hourlyIncome}
           state={state}
+          companyTreasuries={state.companyTreasuries || {}}
           businessRegistry={businessRegistry || []}
           gameDayCounter={gameDayCounter}
+          manualPaymentAmounts={manualPaymentAmounts}
+          onManualAmountChange={(loanId: string, value: string) => setManualPaymentAmounts((previous) => ({ ...previous, [loanId]: value }))}
           onApply={applyLoan}
+          onManualPay={payLoan}
           onPrepay={prepayLoan}
         />
       )}
@@ -859,11 +924,10 @@ export default function BankScreen({
         setTo={setTransferTo}
         onClose={() => setTransferOpen(false)}
         onConfirm={executeTransfer}
-        balances={{
-          checking: cash,
-          savings: state.savingsBalance,
-          business: state.businessCheckingBalance,
-        }}
+        accounts={transferAccounts.map((item) => ({
+          id: item.id,
+          label: `${item.name} · ${money(item.balance)}`,
+        }))}
       />
       <Modal
         visible={Boolean(pendingInvestorOffer)}
@@ -1300,12 +1364,12 @@ function BankHome({
   );
 }
 
-function Accounts({ cash, state, onTransfer, onStateChange }: any) {
+function Accounts({ cash, state, businessRegistry = [], onTransfer, onStateChange }: any) {
   return (
     <ScrollView style={styles.body} contentContainerStyle={styles.bodyContent}>
       <AccountRow
-        title="Checking"
-        detail="Shared BuildBoss cash"
+        title="Founder Checking"
+        detail="Your personal cash account"
         value={cash}
       />
       <AccountRow
@@ -1314,10 +1378,22 @@ function Accounts({ cash, state, onTransfer, onStateChange }: any) {
         value={state.savingsBalance}
       />
       <AccountRow
-        title="Business Checking"
-        detail="Operating reserve"
+        title="Legacy / Unassigned Business Checking"
+        detail="Old pooled balance; not assigned to any company"
         value={state.businessCheckingBalance}
       />
+      <Text style={styles.sectionTitle}>NAMED COMPANY ACCOUNTS</Text>
+      {businessRegistry.filter((company: CanonicalBusiness) => company.owned).map((company: CanonicalBusiness) => (
+        <AccountRow
+          key={`treasury-${company.id}`}
+          title={`${company.name} Treasury`}
+          detail="Owned by this company · transfer funds explicitly"
+          value={Number(state.companyTreasuries?.[company.id]) || 0}
+        />
+      ))}
+      {businessRegistry.every((company: CanonicalBusiness) => !company.owned) && (
+        <Text style={styles.muted}>Acquire a company to open a named company account.</Text>
+      )}
       <Text style={styles.insured}>
         FDIC-style note: Insured up to $250,000 per depositor · simulation only
       </Text>
@@ -1337,12 +1413,17 @@ function Accounts({ cash, state, onTransfer, onStateChange }: any) {
   );
 }
 function Loans({
+  cash,
   netWorth,
   hourlyIncome,
   state,
+  companyTreasuries = {},
   businessRegistry = [],
   gameDayCounter,
+  manualPaymentAmounts = {},
+  onManualAmountChange,
   onApply,
+  onManualPay,
   onPrepay,
   onForeclose,
 }: any) {
@@ -1506,17 +1587,42 @@ function Loans({
               : Math.ceil((loan.nextDueAt - Date.now()) / BANK_SETTLEMENT_MS),
           );
           const isPastDue = gameDaysUntilDue === 0;
+          const installment = getInstallmentSnapshot(loan, gameDayCounter);
+          const accountBalance = loan.borrowerBusinessId
+            ? Math.max(0, Number(companyTreasuries[loan.borrowerBusinessId]) || 0)
+            : Math.max(0, Number(cash) || 0);
+          const paymentAccount = loan.borrowerBusinessId
+            ? `${loan.borrowerBusinessName || loan.borrowerBusinessId} Treasury`
+            : "Founder Checking · legacy/unassigned loan";
           return (
           <View key={loan.id} style={styles.listCard}>
             <Text style={styles.cardTitle}>
               {loan.name} · {loan.borrowerBusinessName || "Legacy / unassigned"}
             </Text>
             <Text style={styles.muted}>
-              Balance {money(loan.balance)} · EMI {money(loan.monthlyPayment)}/game-month · {loan.apr.toFixed(2)}% APR · {isPastDue ? `PAST DUE${loan.missedPayments ? ` · ${loan.missedPayments} missed` : ""}` : `due in ${gameDaysUntilDue} game-days`} · auto-debit at settlement · {loan.collateral}
+              Balance {money(loan.balance)} · EMI {money(loan.monthlyPayment)}/game-month · {loan.apr.toFixed(2)}% APR · {isPastDue ? `DUE ${money(installment.remainingAmount)}${loan.missedPayments ? ` · ${loan.missedPayments} missed` : ""}` : `due in ${gameDaysUntilDue} game-days`} · auto-debit at settlement · {loan.collateral}
             </Text>
+            <Text style={styles.muted}>Payment account: {paymentAccount} · available {money(accountBalance)}</Text>
+            <View style={styles.inputRow}>
+              <TextInput
+                value={manualPaymentAmounts[loan.id] || ""}
+                onChangeText={(value) => onManualAmountChange(loan.id, value.replace(/[^0-9.]/g, ""))}
+                keyboardType="decimal-pad"
+                placeholder="Custom payment amount"
+                placeholderTextColor={C.muted}
+                style={[styles.input, { flex: 1, marginBottom: 0 }]}
+              />
+              <Action label="PAY CUSTOM" onPress={() => onManualPay(loan.id, Number(manualPaymentAmounts[loan.id]) || 0)} />
+            </View>
+            <Text style={styles.muted}>Before due date, a custom payment reduces principal. Once due, interest is covered before principal.</Text>
             <View style={styles.actions}>
               <Action
-                label="PAY OFF IN FULL"
+                label={installment.due ? `PAY DUE · ${money(installment.remainingAmount)}` : "NOT YET DUE"}
+                disabled={!installment.due || installment.remainingAmount <= 0 || accountBalance < installment.remainingAmount}
+                onPress={() => onManualPay(loan.id, getAutomaticPaymentRequest(loan, gameDayCounter))}
+              />
+              <Action
+                label="PAY OFF"
                 onPress={() => onPrepay(loan.id)}
               />
             </View>
@@ -1989,13 +2095,12 @@ function TransferDialog({
   setTo,
   onClose,
   onConfirm,
-  balances,
+  accounts,
 }: any) {
-  const labels = [
-    { id: "checking", label: `Checking · ${money(balances.checking)}` },
-    { id: "savings", label: `Savings · ${money(balances.savings)}` },
-    { id: "business", label: `Business · ${money(balances.business)}` },
-  ];
+  const labels = (accounts || []).map((account: { id: string; label: string }) => ({
+    id: account.id,
+    label: account.label,
+  }));
   return (
     <Modal
       visible={visible}
@@ -2011,6 +2116,7 @@ function TransferDialog({
               <Text style={styles.close}>×</Text>
             </Pressable>
           </View>
+          <Text style={styles.muted}>Moves equal amounts between the two named accounts; legacy balances remain unassigned unless you transfer them.</Text>
           <Text style={styles.muted}>Amount</Text>
           <TextInput
             value={amount}
@@ -2245,6 +2351,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     gap: 6,
   },
+  inputRow: { flexDirection: "row", alignItems: "center", gap: 7 },
   cardTitle: {
     color: C.text,
     fontSize: 12,

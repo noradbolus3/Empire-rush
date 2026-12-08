@@ -58,7 +58,7 @@ import {
   hydrateDailyProgress,
   ProgressionState,
 } from "./src/types/progression";
-import { capIPOProceeds, founderOwnershipFraction, listingToAsset } from "./src/engine/ipoEngine";
+import { founderOwnershipFraction, listingToAsset } from "./src/engine/ipoEngine";
 import { simulateBusinessOperations } from "./src/engine/businessSimulation";
 import {
   formatSettlementCountdown,
@@ -135,7 +135,7 @@ import {
 } from "./src/engine/marketEventEngine";
 import { defaultBankState } from "./src/types/bank";
 import type { BankLedgerEntry } from "./src/types/bank";
-import { sanitizeBankState } from "./src/engine/bankEngine";
+import { isDebtBearingLoan, sanitizeBankState } from "./src/engine/bankEngine";
 import {
   calculateNetWorth,
   settleHour,
@@ -418,6 +418,14 @@ function AppContent() {
     () =>
       buildCanonicalBusinessRegistry({
         businesses,
+        companyTreasuries: bankState.companyTreasuries,
+        companyDebtById: bankState.loans
+          .filter((loan) => Boolean(loan.borrowerBusinessId) && isDebtBearingLoan(loan))
+          .reduce<Record<string, number>>((balances, loan) => {
+            const id = loan.borrowerBusinessId!;
+            balances[id] = (balances[id] || 0) + Math.max(0, Number(loan.balance) || 0);
+            return balances;
+          }, {}),
         taxiCompany,
         shippingCompany,
         factoryCompany,
@@ -447,6 +455,8 @@ function AppContent() {
       blockchain,
       space,
       holding,
+      bankState.companyTreasuries,
+      bankState.loans,
     ],
   );
   const businessProfit = useMemo(
@@ -838,31 +848,11 @@ function AppContent() {
   useEffect(() => {
     const listings = Object.values(ipoListings);
     if (!listings.length) return;
-    const safeListings = listings.map((listing) =>
-      capIPOProceeds(listing, netWorth),
-    );
-    const safeMap = Object.fromEntries(
-      safeListings.map((listing) => [listing.companyId, listing]),
-    );
-    const changed = safeListings.some((listing) => {
-      const previous = ipoListings[listing.companyId];
-      return (
-        previous?.valuationAtIPO !== listing.valuationAtIPO ||
-        previous?.capitalRaised !== listing.capitalRaised ||
-        previous?.currentPrice !== listing.currentPrice
-      );
-    });
-    if (changed) {
-      ipoListingsRef.current = safeMap;
-      setIpoListings(safeMap);
-      if (ipoListing && safeMap[ipoListing.companyId])
-        setIpoListing(safeMap[ipoListing.companyId]);
-    }
     setAssets((list) => [
       ...list.filter((asset) => !asset.isPlayerCompany),
-      ...safeListings.map((listing) => listingToAsset(listing) as Asset),
+      ...listings.map((listing) => listingToAsset(listing) as Asset),
     ]);
-  }, [ipoListing, ipoListings, netWorth]);
+  }, [ipoListings]);
   useEffect(() => {
     latestState.current = {
       schemaVersion: GAME_SAVE_VERSION,

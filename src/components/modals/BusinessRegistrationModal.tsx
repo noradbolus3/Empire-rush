@@ -3,6 +3,7 @@ import {
   Alert,
   KeyboardAvoidingView,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -34,57 +35,63 @@ const C = {
 type Props = {
   visible: boolean;
   cash: number;
+  acquisitionCost: number;
+  filingFee: number;
+  includedItems: string[];
   suggestedName?: string;
   onClose: () => void;
-  onIncorporate: (name: string, structure: OperatingStructure, fee: number) => void;
+  onIncorporate: (name: string, structure: OperatingStructure, fee: number) => boolean;
 };
 
 export function BusinessRegistrationModal({
   visible,
   cash,
+  acquisitionCost,
+  filingFee,
+  includedItems,
   suggestedName = 'Copper & Bloom Market',
   onClose,
   onIncorporate,
 }: Props) {
   const [name, setName] = useState(suggestedName);
   const [structure, setStructure] = useState<OperatingStructure>('Licensed_Legal');
-  const [certified, setCertified] = useState(false);
-  const incorporationTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const submitting = useRef(false);
 
   useEffect(() => {
     if (visible) {
       setName(suggestedName);
       setStructure('Licensed_Legal');
-      setCertified(false);
+      setIsSubmitting(false);
+      submitting.current = false;
     }
-
-    return () => {
-      if (incorporationTimer.current) clearTimeout(incorporationTimer.current);
-    };
   }, [visible, suggestedName]);
 
   const submit = () => {
-    const fee = 0;
+    const fee = Math.max(0, Number(filingFee) || 0);
+    const total = Math.max(0, Number(acquisitionCost) || 0) + fee;
+    if (submitting.current) return;
     if (!name.trim()) {
       Alert.alert('Name your company', 'Choose a registered company name to continue.');
       return;
     }
-    if (cash < fee) {
-      Alert.alert('Insufficient cash', `This charter requires ${formatCurrency(fee)} in filing fees.`);
+    if (cash < total) {
+      Alert.alert('Insufficient cash', `This registration requires ${formatCurrency(total)} total.`);
       return;
     }
-    if (incorporationTimer.current) clearTimeout(incorporationTimer.current);
-    setCertified(true);
-    incorporationTimer.current = setTimeout(() => {
-      incorporationTimer.current = null;
-      onIncorporate(name.trim(), structure, fee);
-    }, 450);
+    submitting.current = true;
+    setIsSubmitting(true);
+    const accepted = onIncorporate(name.trim(), structure, fee);
+    if (!accepted) {
+      submitting.current = false;
+      setIsSubmitting(false);
+    }
   };
 
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
       <View style={styles.backdrop}>
-        <KeyboardAvoidingView behavior="padding" style={styles.keyboard}>
+        <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={styles.keyboard}>
           <SafeAreaView edges={['bottom']} style={styles.sheet}>
             <View style={styles.grabber} />
             <ScrollView
@@ -96,9 +103,9 @@ export function BusinessRegistrationModal({
               <View style={styles.header}>
                 <View style={styles.headerCopy}>
                   <Text style={styles.kicker}>COMPANY SETUP</Text>
-                  <Text style={styles.title}>Set up your first company</Text>
-                  <Text style={styles.subtitle}>
-                    Choose a structure for this venture. It shapes your tax profile and operating risk.
+              <Text style={styles.title}>Register this company</Text>
+              <Text style={styles.subtitle}>
+                    Review the launch package and total before you file. Your company starts as a separately owned operating business.
                   </Text>
                 </View>
                 <Pressable
@@ -118,6 +125,8 @@ export function BusinessRegistrationModal({
                 returnKeyType="done"
                 placeholder="Enter a company name"
                 placeholderTextColor={C.tertiary}
+                maxLength={40}
+                accessibilityLabel="Registered company name"
                 style={styles.input}
               />
 
@@ -162,24 +171,31 @@ export function BusinessRegistrationModal({
                 </View>
               </Pressable>
 
-              <View style={styles.summary}>
-                <Text style={styles.summaryLabel}>AVAILABLE CASH</Text>
-                <Text style={styles.summaryValue}>{formatCurrency(cash)}</Text>
-              </View>
-
-              {certified && (
-                <View style={styles.verified}>
-                  <View style={styles.verifiedDot} />
-                  <Text style={styles.verifiedText}>Structure verified · ready to launch</Text>
+              <View style={styles.quote}>
+                <Text style={styles.quoteTitle}>REGISTRATION QUOTE</Text>
+                <QuoteRow label="Business acquisition & launch package" value={formatCurrency(acquisitionCost)} />
+                <QuoteRow label="Filing & compliance" value={formatCurrency(filingFee)} />
+                <View style={styles.quoteTotal}>
+                  <Text style={styles.summaryLabel}>TOTAL DUE NOW</Text>
+                  <Text style={styles.summaryValue}>{formatCurrency(acquisitionCost + filingFee)}</Text>
                 </View>
-              )}
+                <Text style={styles.quoteTitle}>INCLUDED AT LAUNCH</Text>
+                {includedItems.map((item, index) => (
+                  <Text key={`${index}-${item}`} style={styles.includedItem}>• {item}</Text>
+                ))}
+                <View style={styles.cashRow}>
+                  <Text style={styles.summaryLabel}>AVAILABLE FOUNDER CASH</Text>
+                  <Text style={styles.cashValue}>{formatCurrency(cash)}</Text>
+                </View>
+                <Text style={styles.quoteNote}>The total above is deducted once. Your company ownership and launch package are recorded in the same transaction.</Text>
+              </View>
 
               <View style={styles.actions}>
                 <Pressable onPress={onClose} style={styles.cancel}>
                   <Text style={styles.cancelText}>Cancel</Text>
                 </Pressable>
-                <Pressable onPress={submit} style={styles.primary}>
-                  <Text style={styles.primaryText}>LAUNCH COMPANY</Text>
+                <Pressable onPress={submit} disabled={isSubmitting} style={[styles.primary, isSubmitting && styles.primaryDisabled]}>
+                  <Text style={styles.primaryText}>{isSubmitting ? 'PROCESSING…' : 'CONFIRM & REGISTER'}</Text>
                 </Pressable>
               </View>
             </ScrollView>
@@ -202,6 +218,7 @@ const styles = StyleSheet.create({
   },
   sheet: {
     backgroundColor: C.surface,
+    flexShrink: 1,
     paddingHorizontal: spacing.xl,
     paddingTop: 14,
     borderTopLeftRadius: radius.sheet,
@@ -380,6 +397,16 @@ const styles = StyleSheet.create({
     fontSize: 17,
     fontWeight: '800',
   },
+  quote: { marginTop: 18, borderWidth: 1, borderColor: C.border, borderRadius: 12, padding: 12, backgroundColor: C.page },
+  quoteTitle: { color: C.tertiary, fontSize: 10, fontWeight: '800', letterSpacing: 0.8, marginBottom: 7, marginTop: 5 },
+  quoteRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8, paddingVertical: 5 },
+  quoteLabel: { flex: 1, color: C.secondary, fontSize: 11, lineHeight: 15 },
+  quoteValue: { color: C.text, fontSize: 11, fontWeight: '800' },
+  quoteTotal: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', borderTopWidth: 1, borderTopColor: C.border, marginTop: 5, paddingTop: 10, marginBottom: 12 },
+  cashRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', borderTopWidth: 1, borderTopColor: C.border, marginTop: 8, paddingTop: 9 },
+  cashValue: { color: C.text, fontSize: 13, fontWeight: '800' },
+  quoteNote: { color: C.tertiary, fontSize: 10, lineHeight: 14, marginTop: 9 },
+  includedItem: { color: C.secondary, fontSize: 11, lineHeight: 16, paddingVertical: 1 },
   verified: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -424,11 +451,21 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  primaryDisabled: { opacity: 0.65 },
   primaryText: {
     color: C.page,
     fontSize: 13,
     fontWeight: '800',
   },
 });
+
+function QuoteRow({ label, value }: { label: string; value: string }) {
+  return (
+    <View style={styles.quoteRow}>
+      <Text style={styles.quoteLabel}>{label}</Text>
+      <Text style={styles.quoteValue}>{value}</Text>
+    </View>
+  );
+}
 
 export default BusinessRegistrationModal;

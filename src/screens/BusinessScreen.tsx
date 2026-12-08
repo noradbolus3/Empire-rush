@@ -306,6 +306,28 @@ function BusinessScreenContent({
   const progress = Math.min(1, netWorth / Math.max(nextGoal, 1));
   const businessCost = (item: BusinessEntity) =>
     Math.max(0, item.acquisitionCost);
+  const registrationFee = (item: BusinessEntity) =>
+    Math.min(25_000, Math.max(5, Math.round(businessCost(item) * 0.01)));
+  const registrationIncludedItems = (item: BusinessEntity): string[] => {
+    const items = ["Business charter, operating profile and initial ownership record"];
+    if (item.sector === "Retail") {
+      items.push("Licensed storefront and shelf capacity; opening inventory is not included");
+      items.push(`Wholesale restocking starts at ${formatCurrency(item.unitWholesaleCost ?? 2)} per unit`);
+    } else if (item.sector === "Mobility") {
+      items.push(`${Math.max(0, item.economySedans ?? 0)} starter economy sedans and fleet operations`);
+      items.push("Fuel, repairs and fleet upgrades are paid separately as operations begin");
+    } else if (item.sector === "Tech_SaaS") {
+      items.push(`${Math.max(0, item.activeSubscribers ?? 0).toLocaleString()} starter subscribers and ${Math.max(0, item.serverCapacity ?? 0).toLocaleString()} server capacity`);
+      items.push("Hosting, upgrades and bug remediation remain operating costs");
+    } else if (item.sector === "Construction_Mega") {
+      items.push(`${Math.max(0, item.workers ?? 0)}-person starter crew and ${Math.max(0, item.landCapacity ?? 0)} project slot(s)`);
+      items.push("Equipment, land and project bids require additional operating capital");
+    } else {
+      items.push("The company’s listed opening capacity and starter operating profile");
+      items.push("Future expansions and operating expenses are charged separately");
+    }
+    return items;
+  };
   const estimatedHourly = (item: BusinessEntity) => {
     if (item.sector === "Retail") {
       const units = 1800 * 1.55;
@@ -807,25 +829,40 @@ function BusinessScreenContent({
     name: string,
     structure: OperatingStructure,
     fee: number,
-  ) => {
+  ): boolean => {
     if (!registrationTarget) {
-      return;
+      return false;
     }
     const target = registrationTarget;
-    const total = fee + target.acquisitionCost;
+    if (target.isAcquired) {
+      setRegistrationId(null);
+      Alert.alert("Already owned", "This company is already part of your portfolio.");
+      return false;
+    }
+    if (!target.isUnlocked && netWorth < target.unlockNetWorthRequired) {
+      Alert.alert("Company locked", `Reach ${formatCurrency(target.unlockNetWorthRequired)} net worth before registering this company.`);
+      setRegistrationId(null);
+      return false;
+    }
+    const expectedFee = registrationFee(target);
+    if (fee !== expectedFee) {
+      Alert.alert("Quote changed", "Please review the current registration quote and confirm again.");
+      return false;
+    }
+    const total = fee + businessCost(target);
     if (cash < total) {
       Alert.alert(
         "INSUFFICIENT CAPITAL",
         `This deal requires ${formatCurrency(total)} liquid cash.`,
       );
-      return;
+      return false;
     }
     const result = commitBusinessAcquisition({
       key: `generic:${target.id}`,
       businessId: target.id,
       businessName: name,
       amount: total,
-      detail: `${structure} acquisition`,
+      detail: `${structure} company acquisition + filing/compliance fee`,
       cash,
       onCashChange,
       onLedger,
@@ -854,6 +891,7 @@ function BusinessScreenContent({
         `This deal requires ${formatCurrency(total)} liquid cash.`,
       );
     }
+    return result.accepted;
   };
   const quickAction = (item: BusinessEntity) => {
     if (!item.isAcquired) return setRegistrationId(item.id);
@@ -1012,6 +1050,9 @@ function BusinessScreenContent({
         <BusinessRegistrationModal
           visible={Boolean(registrationTarget)}
           cash={cash}
+          acquisitionCost={registrationTarget ? businessCost(registrationTarget) : 0}
+          filingFee={registrationTarget ? registrationFee(registrationTarget) : 0}
+          includedItems={registrationTarget ? registrationIncludedItems(registrationTarget) : []}
           suggestedName={registrationTarget?.name || "New Enterprise"}
           onClose={() => setRegistrationId(null)}
           onIncorporate={incorporate}

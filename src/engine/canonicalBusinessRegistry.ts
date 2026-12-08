@@ -34,8 +34,8 @@ import type { ITSoftwareData } from "../types/business";
 import { itCompanyAssetValue, itHourlyProfit } from "./itCompanyEngine";
 import type { BankingData } from "../types/business";
 import { bankingCompanyAssetValue, bankingHourlyProfit } from "./bankingCompanyEngine";
-import { GAME_DAYS_PER_YEAR } from "./gameCalendar";
 import { retailHourlyProjection } from "./businessSimulation";
+import { calculateCompanyValuation, type CompanyValuationBreakdown } from "./companyValuation";
 
 export type CanonicalBusinessKind =
   | "generic"
@@ -75,6 +75,9 @@ export type CanonicalBusiness = {
   investedCapital: number;
   /** Asset base plus capitalized earnings over the accelerated 360-day game-year. */
   valuation: number;
+  companyCash: number;
+  companyDebt: number;
+  valuationBreakdown: CompanyValuationBreakdown;
   /** Management layers are shown/countable but do not re-credit subsidiary cashflow. */
   consolidatesOtherBusinesses: boolean;
   source: "generic-state" | "specialized-state";
@@ -84,6 +87,10 @@ export type CanonicalBusiness = {
 
 export type CanonicalBusinessInput = {
   businesses: BusinessEntity[];
+  /** Explicit new company account balances; absent records remain zero/unassigned. */
+  companyTreasuries?: Record<string, number>;
+  /** Debt by the exact borrower ID; legacy null-borrower loans are excluded. */
+  companyDebtById?: Record<string, number>;
   taxiCompany?: TaxiCompanyState | null;
   shippingCompany?: ShippingCompanyState | null;
   factoryCompany?: FactoryCompanyState | null;
@@ -128,9 +135,11 @@ const nonNegative = (value: unknown) => Math.max(0, finite(value));
 const money = (value: number) => Number(Math.max(0, value).toFixed(2));
 
 function record(
-  input: Omit<CanonicalBusiness, "hourlyNet" | "valuation" | "investedCapital"> & {
+  input: Omit<
+    CanonicalBusiness,
+    "hourlyNet" | "valuation" | "investedCapital" | "companyCash" | "companyDebt" | "valuationBreakdown"
+  > & {
     hourlyNet?: number;
-    valuation?: number;
     investedCapital?: number;
   },
 ): CanonicalBusiness {
@@ -139,37 +148,14 @@ function record(
   const hourlyNet = money(input.hourlyNet ?? hourlyRevenue - hourlyExpenses);
   const assetValue = money(input.assetValue);
   const investedCapital = money(input.investedCapital ?? assetValue);
-  const multipleByKind: Record<CanonicalBusinessKind, number> = {
-    generic: 1.2,
-    taxi: 1.3,
-    shipping: 1.25,
-    factory: 1.4,
-    construction: 1.8,
-    dealership: 1.15,
-    software: 2.4,
-    sports: 1.35,
-    oilGas: 1.25,
-    airline: 1.1,
-    hotel: 1.15,
-    blockchain: 1.8,
-    space: 2,
-    holding: 1.2,
-  };
-  const multiple =
-    input.sectorLabel === "Retail"
-      ? 1.15
-      : input.sectorLabel === "Mobility"
-        ? 1.35
-        : input.sectorLabel === "Energy"
-          ? 1.25
-          : input.sectorLabel === "Pharma"
-            ? 2
-            : input.sectorLabel === "Media"
-              ? 1.5
-              : multipleByKind[input.kind];
-  const valuation = money(
-    input.valuation ?? assetValue + Math.max(0, hourlyNet) * GAME_DAYS_PER_YEAR * multiple,
-  );
+  const valuationBreakdown = calculateCompanyValuation({
+    sector: input.sectorLabel,
+    companyFamily: input.kind,
+    operatingNetPerGameDay: hourlyNet,
+    tangibleOperatingAssets: assetValue,
+    contributedCostBasis: input.investedCapital ?? assetValue,
+  });
+  const valuation = valuationBreakdown.equityValue;
   return {
     ...input,
     hourlyRevenue,
@@ -179,6 +165,9 @@ function record(
     assetValue,
     investedCapital,
     valuation,
+    companyCash: 0,
+    companyDebt: 0,
+    valuationBreakdown,
   };
 }
 
@@ -513,10 +502,30 @@ export function buildCanonicalBusinessRegistry(input: CanonicalBusinessInput): C
     (item) => !specializedKinds.has(item.kind),
   );
   const seen = new Set(genericRecords.map((item) => item.id));
-  return [
+  const recordsForValuation = [
     ...genericRecords,
     ...specialized.filter((item) => !seen.has(item.id)),
   ];
+  return recordsForValuation.map((item) => {
+    const companyCash = Math.max(0, Number(input.companyTreasuries?.[item.id]) || 0);
+    const companyDebt = Math.max(0, Number(input.companyDebtById?.[item.id]) || 0);
+    const valuationBreakdown = calculateCompanyValuation({
+      sector: item.sectorLabel,
+      companyFamily: item.kind,
+      operatingNetPerGameDay: item.hourlyNet,
+      tangibleOperatingAssets: item.assetValue,
+      companyCash,
+      assignedCompanyDebt: companyDebt,
+      contributedCostBasis: item.investedCapital,
+    });
+    return {
+      ...item,
+      companyCash,
+      companyDebt,
+      valuation: valuationBreakdown.equityValue,
+      valuationBreakdown,
+    };
+  });
 }
 
 export function canonicalActiveCount(registry: CanonicalBusiness[]): number {

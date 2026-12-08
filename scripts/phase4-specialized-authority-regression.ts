@@ -135,7 +135,8 @@ for (let hour = 0; hour < 3; hour += 1) {
 assert.equal(state.businesses[0].pendingSettlementAmount, 0);
 assert.equal(state.businessSources?.constructionCompany?.completedProjects, 1);
 assert.equal(state.businessSources?.softwareCompany?.deliveredProjects, 2);
-assert.equal(ledger.length, 21);
+assert.equal(ledger.length, 18);
+assert.equal(ledger.filter((entry) => entry.kind === "EMI").length, 0);
 assert.equal(new Set(ledger.map((entry) => entry.id)).size, ledger.length);
 assert.ok(state.cash > startingCash);
 

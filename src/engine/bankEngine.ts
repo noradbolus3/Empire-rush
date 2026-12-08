@@ -15,6 +15,7 @@ import {
 } from "../types/bank";
 import type { BusinessEntity } from "../types/business";
 import { GAME_DAYS_PER_MONTH, GAME_DAYS_PER_YEAR, safeGameDayCounter } from "./gameCalendar";
+import { calculateCompanyValuation as valueCompany } from "./companyValuation";
 
 export const PRIME_RATE = 6.5;
 export const BANK_SETTLEMENT_MS = 60 * 60 * 1000;
@@ -1076,32 +1077,23 @@ export function canAcceptOffer(
 
 export function calculateCompanyValuation(
   businesses: BusinessEntity[],
-  sectorMultiples: Record<string, number> = {
-    Retail: 1.2,
-    Mobility: 1.8,
-    Tech_SaaS: 4,
-    Infrastructure: 2.2,
-    Energy: 2.5,
-    Pharma: 3.2,
-    Media: 2,
-    Sports: 2.4,
-    Airline: 1.6,
-    Real_Estate: 2.8,
-  },
+  sectorMultiples?: Record<string, number>,
 ): number {
-  return safeMoney(
-    businesses
-      .filter((item) => item.isAcquired)
-      .reduce((sum, item) => {
-        const revenue =
-          Math.max(0, Number(item.hourlyNetProfit) || 0) * GAME_DAYS_PER_YEAR;
-        const multiple = sectorMultiples[item.sector] || 1.5;
-        const assets =
+  // Kept for source compatibility; valuation multiples now have one owner.
+  void sectorMultiples;
+  return businesses
+    .filter((item) => item.isAcquired)
+    .reduce((sum, item) => {
+      const result = valueCompany({
+        sector: item.sector,
+        operatingNetPerGameDay: Math.max(0, Number(item.hourlyNetProfit) || 0),
+        tangibleOperatingAssets:
           Math.max(0, Number(item.acquisitionCost) || 0) +
-          Math.max(0, Number(item.pendingSettlementAmount) || 0);
-        return sum + revenue * multiple + assets;
-      }, 0),
-  );
+          Math.max(0, Number(item.pendingSettlementAmount) || 0),
+        contributedCostBasis: Math.max(0, Number(item.acquisitionCost) || 0),
+      });
+      return sum + result.equityValue;
+    }, 0);
 }
 
 export function seedRivals(now: number, playerNetWorth: number): BankRival[] {
@@ -1313,6 +1305,15 @@ export function sanitizeBankState(input: unknown, now = Date.now()): BankState {
       0,
       Number(raw.businessCheckingBalance) || 0,
     ),
+    companyTreasuries:
+      raw.companyTreasuries && typeof raw.companyTreasuries === "object"
+        ? Object.fromEntries(
+            Object.entries(raw.companyTreasuries).map(([id, balance]) => [
+              id,
+              Math.max(0, Number(balance) || 0),
+            ]),
+          )
+        : {},
     ficoScore: clamp(Number(raw.ficoScore) || 680, 300, 850),
     loans: Array.isArray(raw.loans)
       ? raw.loans.map((loan) => {

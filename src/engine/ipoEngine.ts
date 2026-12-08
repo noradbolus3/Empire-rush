@@ -2,13 +2,13 @@ import { BusinessEntity, ExpansionData, RetailData } from '../types/business';
 import { Asset } from '../types/ipoAssets';
 import { IPOEligibility, IPOListing } from '../types/ipo';
 import { IPO_MAX_NET_WORTH_PROCEEDS_MULTIPLE, IPO_MIN_NET_WORTH, IPO_MIN_OPERATING_ASSETS, IPO_MIN_VALUATION } from './economyPlan';
-import { GAME_DAYS_PER_MONTH, GAME_DAYS_PER_YEAR } from './gameCalendar';
+import { GAME_DAYS_PER_MONTH } from './gameCalendar';
+import { calculateCompanyValuation } from './companyValuation';
 
 export const IPO_PUBLIC_OFFERING_PERCENT = 0.2;
 export const IPO_MAX_VALUATION_TO_NET_WORTH_MULTIPLE = 4;
 export { IPO_MAX_NET_WORTH_PROCEEDS_MULTIPLE, IPO_MIN_NET_WORTH, IPO_MIN_VALUATION } from './economyPlan';
 
-const sectorMultiples: Record<string, number> = { Tech_SaaS: 2.4, Construction_Mega: 1.8, Mobility: 1.35, Retail: 1.15, Real_Estate: 1.2, Energy: 1.25, Pharma: 2, Media: 1.5, Sports: 1.35, Airline: 1.1 };
 const expansionBaseHourly: Record<string, number> = { Real_Estate: 1200, Energy: 2200, Pharma: 5500, Media: 11000, Sports: 30000, Airline: 55000 };
 const retailUnits = { Discount: 4, Standard: 2, Luxury: 1 } as const;
 const retailPrices = { Discount: 4, Standard: 5.5, Luxury: 8 } as const;
@@ -43,18 +43,17 @@ function operatingAssetBase(business: BusinessEntity): number {
 }
 
 /**
- * Structural valuation formula:
- * min(operating assets + game-year raw operating profit × sector multiple,
- *     player net worth × 4).
- * Runtime passive multipliers, founder dilution, and synergy are deliberately excluded.
+ * New IPO offers use the same deterministic operating-value plus tangible-assets
+ * formula as the bank and company portfolio. Existing listings keep their saved
+ * issue terms and are not repriced when the founder's net worth changes.
  */
-export function businessValuation(business: BusinessEntity, playerNetWorth: number): number {
-  const safeNetWorth = Math.max(0, Number.isFinite(playerNetWorth) ? playerNetWorth : 0);
-  const rawProfit = rawOperatingProfitPerHour(business);
-  const annualizedProfit = rawProfit * GAME_DAYS_PER_YEAR;
-  const rawValuation = operatingAssetBase(business) + annualizedProfit * (sectorMultiples[business.sector] ?? 1.1);
-  const cappedValuation = Math.min(rawValuation, safeNetWorth * IPO_MAX_VALUATION_TO_NET_WORTH_MULTIPLE);
-  return Math.max(0, Math.round(cappedValuation / 1000) * 1000);
+export function businessValuation(business: BusinessEntity, _playerNetWorth: number): number {
+  return calculateCompanyValuation({
+    sector: business.sector,
+    operatingNetPerGameDay: rawOperatingProfitPerHour(business),
+    tangibleOperatingAssets: operatingAssetBase(business),
+    contributedCostBasis: Math.max(0, Number(business.acquisitionCost) || 0),
+  }).equityValue;
 }
 
 export function getIPOEligibility(business: BusinessEntity, existingListing: IPOListing | null | undefined, playerNetWorth: number): IPOEligibility {

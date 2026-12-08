@@ -110,7 +110,8 @@ assert.equal(state.businessSources?.constructionCompany?.completedProjects, 1);
 assert.equal(state.businessSources?.constructionCompany?.activeProjects, 0);
 assert.equal(state.businessSources?.softwareCompany?.deliveredProjects, 2);
 assert.equal(state.businessSources?.softwareCompany?.activeProjects, 0);
-assert.equal(allEntries.length, 21);
+assert.equal(allEntries.length, 18);
+assert.equal(allEntries.filter((entry) => entry.kind === "EMI").length, 0);
 assert.equal(new Set(allEntries.map((entry) => entry.id)).size, allEntries.length);
 
 const reloaded = JSON.parse(JSON.stringify(state)) as FinancialGameState;
@@ -123,7 +124,8 @@ assert.equal(reloaded.systemTimeMs, state.systemTimeMs);
 
 const noSourcesResult = settleHour({ ...state, businessSources: undefined });
 assert.ok(noSourcesResult.state);
-assert.ok(noSourcesResult.ledger.length >= 7);
+assert.ok(noSourcesResult.ledger.length >= 6);
+assert.equal(noSourcesResult.ledger.filter((entry) => entry.kind === "EMI").length, 0);
 
 console.log(
   JSON.stringify(

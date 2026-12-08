@@ -142,10 +142,14 @@ assert.match(
   /postponed.*remains due/i,
 );
 
-// When cashflow later covers the payment, the scheduled EMI is debited and next month resets from today.
+// When company cash later covers the payment, its treasury pays and missed-payment history remains auditable.
 const fundedSettlement = settleHour({
   cash: 500,
-  bank: { ...bank, loans: [poorSettlement.state.bank.loans[0]] },
+  bank: {
+    ...bank,
+    companyTreasuries: { [company.id]: 500 },
+    loans: [poorSettlement.state.bank.loans[0]],
+  },
   assets: [],
   holdings: {},
   owned: [],
@@ -156,17 +160,20 @@ const fundedSettlement = settleHour({
 });
 assert.equal(fundedSettlement.breakdown.emi, 100);
 assert.equal(fundedSettlement.state.bank.loans[0].balance, 900);
-assert.equal(fundedSettlement.state.bank.loans[0].missedPayments, 0);
+assert.equal(fundedSettlement.state.bank.loans[0].missedPayments, 1);
+assert.equal(fundedSettlement.state.bank.companyTreasuries?.[company.id], 400);
 assert.equal(
   fundedSettlement.state.bank.loans[0].nextDueGameDay,
-  1 + GAME_DAYS_PER_MONTH + 1,
+  1 + GAME_DAYS_PER_MONTH,
 );
-assert.equal(fundedSettlement.cashDelta, -100);
+assert.equal(fundedSettlement.cashDelta, 0, "company EMI never debits founder checking");
 
 // Screenshot fixture: on the exact due day, $1,851.36 covers the $1,320.23 EMI.
 const screenshotLoan: any = {
   ...dueLoan,
   id: "screenshot-smart-bazaar-loan",
+  borrowerBusinessId: null,
+  borrowerBusinessName: null,
   principal: 100_000,
   balance: 91_238.72,
   apr: 11,

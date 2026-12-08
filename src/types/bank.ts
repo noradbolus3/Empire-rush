@@ -78,6 +78,18 @@ export type BankLoanStatus =
   | "ACTIVE"
   | "PAID"
   | "DEFAULTED";
+export type LoanInstallmentState = {
+  /** The legacy nextDueGameDay value this in-progress installment belongs to. */
+  dueGameDay: number;
+  /** Interest assessed once for this installment, before any principal allocation. */
+  interestDue: number;
+  /** Scheduled amount, capped at the current balance plus assessed interest. */
+  installmentDue: number;
+  /** Amount already paid toward this installment (interest is always first). */
+  amountPaid: number;
+  /** Prevents repeated automatic evaluations from counting one missed installment twice. */
+  missedPaymentRecorded: boolean;
+};
 export type BankLoan = {
   id: string;
   product: LoanProduct;
@@ -92,6 +104,11 @@ export type BankLoan = {
   nextDueGameDay?: number;
   /** Number of settlements where a due EMI could not be funded in full. */
   missedPayments?: number;
+  /**
+   * Optional progress for the installment at nextDueGameDay. Omitted on legacy
+   * saves and initialized deterministically when that installment becomes due.
+   */
+  installmentState?: LoanInstallmentState;
   /** A company-specific business loan; null indicates an older unassigned loan. */
   borrowerBusinessId?: string | null;
   borrowerBusinessName?: string | null;
@@ -200,6 +217,8 @@ export type BankState = {
   schemaVersion: number;
   savingsBalance: number;
   businessCheckingBalance: number;
+  /** Named company accounts for new loans/transfers; omitted legacy balances stay unassigned. */
+  companyTreasuries?: Record<string, number>;
   overdraftProtection: boolean;
   ficoScore: number;
   totalInterestEarned: number;
@@ -236,7 +255,7 @@ export type BankState = {
   noNewLoansUntilSettlement?: number;
 };
 
-export const BANK_SCHEMA_VERSION = 3;
+export const BANK_SCHEMA_VERSION = 4;
 export const PHASE2_ACHIEVEMENTS = [
   "FIRST_LOAN",
   "DEBT_FREE",
@@ -252,6 +271,7 @@ export function defaultBankState(now = Date.now()): BankState {
     schemaVersion: BANK_SCHEMA_VERSION,
     savingsBalance: 0,
     businessCheckingBalance: 0,
+    companyTreasuries: {},
     overdraftProtection: true,
     ficoScore: 680,
     totalInterestEarned: 0,

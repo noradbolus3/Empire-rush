@@ -1,6 +1,6 @@
 import type { BusinessEntity } from "../types/business";
 import type { CanonicalBusiness } from "./canonicalBusinessRegistry";
-import { GAME_DAYS_PER_YEAR } from "./gameCalendar";
+import { calculateCompanyValuation } from "./companyValuation";
 import { getBusinessDisplayMeta } from "../data/businessDisplayCatalog";
 import {
   BUSINESS_ROUTE_CATALOG,
@@ -78,22 +78,12 @@ export function buildUnifiedBusinessPortfolio(
       shadow?.investedCapital ?? source?.acquisitionCost ?? display.charterCost,
     );
     const hourlyNet = Math.max(0, shadow?.hourlyNet ?? 0);
-    const multiple: Record<CanonicalBusiness["kind"], number> = {
-      generic: 1.2,
-      taxi: 1.3,
-      shipping: 1.25,
-      factory: 1.4,
-      construction: 1.8,
-      dealership: 1.15,
-      software: 2.4,
-      sports: 1.35,
-      oilGas: 1.25,
-      airline: 1.1,
-      hotel: 1.15,
-      blockchain: 1.8,
-      space: 2,
-      holding: 1.2,
-    };
+    const valuationBreakdown = shadow?.valuationBreakdown ?? calculateCompanyValuation({
+      companyFamily: route.kind,
+      operatingNetPerGameDay: hourlyNet,
+      tangibleOperatingAssets: assetValue,
+      contributedCostBasis: investedCapital,
+    });
     rows.push({
       id: shadow?.id ?? source?.id ?? route.routeId,
       name: shadow?.name ?? source?.name ?? display.shortLabel,
@@ -106,9 +96,10 @@ export function buildUnifiedBusinessPortfolio(
       pendingSettlementAmount: shadow?.pendingSettlementAmount ?? 0,
       assetValue,
       investedCapital,
-      valuation:
-        shadow?.valuation ??
-        assetValue + hourlyNet * GAME_DAYS_PER_YEAR * multiple[route.kind],
+      valuation: shadow?.valuation ?? valuationBreakdown.equityValue,
+      companyCash: shadow?.companyCash ?? 0,
+      companyDebt: shadow?.companyDebt ?? 0,
+      valuationBreakdown,
       consolidatesOtherBusinesses: route.kind === "holding",
       source: "specialized-state",
     });

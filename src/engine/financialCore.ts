@@ -17,6 +17,10 @@ import {
   isActiveLoan,
   isDebtBearingLoan,
 } from "./bankEngine";
+import {
+  evaluateAutomaticPayment,
+  getAutomaticPaymentRequest,
+} from "./loanPaymentEngine";
 import { constructionAssetValue } from "./constructionCompanyEngine";
 import type { TaxiCompanyState } from "../types/taxi";
 import { taxiHourlyEconomics } from "../types/taxi";
@@ -51,7 +55,9 @@ export type FinancialGameState = {
     | "savingsRateBoostUntil"
     | "taxRecords"
     | "marketEvents"
-  >;
+  > & {
+    companyTreasuries?: Record<string, number>;
+  };
   assets: Asset[];
   holdings: Record<string, Holding>;
   owned: string[];
@@ -76,6 +82,7 @@ export type SettlementResult = {
     businessCashflow?: number;
     interest: number;
     loanInterest?: number;
+    loanPrincipal?: number;
     emi: number;
     premiums: number;
     upkeep: number;
@@ -209,50 +216,6 @@ export function calculateInvestorShare(
 }
 const GAME_MONTH_MS = GAME_DAYS_PER_MONTH * REAL_MS_PER_SETTLEMENT;
 
-function loanPaymentFor(
-  loan: BankLoan,
-  timestamp: number,
-  settlementGameDay?: number,
-) {
-  if (!isActiveLoan(loan)) return { emi: 0, interest: 0, principal: 0 };
-  const elapsed = Number(loan.settlementsElapsed || 0);
-  const grace = Math.max(0, Number(loan.graceSettlements || 0));
-  const dueAt = Number.isFinite(loan.nextDueAt) ? loan.nextDueAt : timestamp;
-  const gameDayDue =
-    settlementGameDay !== undefined && Number.isFinite(loan.nextDueGameDay)
-      ? settlementGameDay >= Number(loan.nextDueGameDay)
-      : timestamp >= dueAt;
-  if (!gameDayDue || elapsed < grace)
-    return { emi: 0, interest: 0, principal: 0 };
-  const interest = (positive(loan.balance) * positive(loan.apr)) / 100 / 12;
-  const payment = Math.min(
-    positive(loan.monthlyPayment),
-    positive(loan.balance) + interest,
-  );
-  return {
-    emi: payment,
-    interest: Math.min(payment, interest),
-    principal: Math.max(0, payment - interest),
-  };
-}
-
-function loanParts(
-  state: FinancialGameState,
-  timestamp: number,
-  settlementGameDay?: number,
-) {
-  return (state.bank.loans || []).reduce(
-    (result, loan) => {
-      const parts = loanPaymentFor(loan, timestamp, settlementGameDay);
-      result.emi += parts.emi;
-      result.interest += parts.interest;
-      result.principal += parts.principal;
-      return result;
-    },
-    { emi: 0, interest: 0, principal: 0 },
-  );
-}
-
 /** Steady-state hourly net: ignores amounts already accrued for the next settlement. */
 export function projectHourlyNet(state: FinancialGameState): number {
   const registry = getBusinessRegistry(state).map((b) => ({ ...b, pendingSettlementAmount: 0 }));
@@ -266,38 +229,15 @@ export function settleHour(state: FinancialGameState): SettlementResult {
       ? undefined
       : safeGameDayCounter(state.gameDayCounter) + 1;
   const registry = getBusinessRegistry(state);
-  const revenue = canonicalSettlementRevenue(registry) * (state.multiplier ?? 1);
-  const businessCashflow =
-    canonicalSettlementCashflow(registry) * (state.multiplier ?? 1);
+  const multiplier = state.multiplier ?? 1;
+  const revenue = canonicalSettlementRevenue(registry) * multiplier;
+  const businessCashflow = canonicalSettlementCashflow(registry) * multiplier;
   const interest = savingsInterest(state);
-  const scheduledLoan = loanParts(state, timestamp, settlementGameDay);
   const premium = (state.bank.insurance || [])
     .filter((item) => item.active)
     .reduce((sum, item) => sum + positive(item.premium) / GAME_DAYS_PER_MONTH, 0);
   const assetUpkeep = upkeep(state);
   const share = calculateInvestorShare(state, revenue, registry);
-  const taxableIncome = Math.max(
-    0,
-    revenue + interest - scheduledLoan.interest - assetUpkeep - premium,
-  );
-  const priorGains = (state.bank.taxRecords || [])
-    .filter((item) => item.status !== "PAID")
-    .reduce((sum, item) => sum + positive(item.capitalGains), 0);
-  const tax = calculateTax(
-    taxableIncome * GAME_DAYS_PER_YEAR,
-    scheduledLoan.interest * GAME_DAYS_PER_YEAR +
-      assetUpkeep * GAME_DAYS_PER_YEAR +
-      premium * GAME_DAYS_PER_YEAR,
-    priorGains,
-    getBusinessRegistry(state)
-      .filter((item) => item.owned && item.operating)
-      .reduce((sum, item) => sum + item.hourlyNet * 0.2, 0),
-  );
-  const taxAccrual =
-    tax.federal / GAME_DAYS_PER_YEAR +
-    tax.state / GAME_DAYS_PER_YEAR +
-    tax.payroll / GAME_DAYS_PER_YEAR +
-    tax.capitalGains / GAME_DAYS_PER_YEAR;
   const matured: BankDeposit[] = (state.bank.deposits || []).map((deposit) =>
     deposit.status === "ACTIVE" && deposit.maturesAt <= timestamp
       ? { ...deposit, status: "MATURED" as const }
@@ -329,51 +269,201 @@ export function settleHour(state: FinancialGameState): SettlementResult {
             0,
           )
       : 0;
-  const cashAvailableForEmi =
+
+  const loans = state.bank.loans || [];
+  const companyDebtIds = new Set(
+    loans
+      .filter(
+        (loan) =>
+          isDebtBearingLoan(loan) &&
+          typeof loan.borrowerBusinessId === "string" &&
+          loan.borrowerBusinessId.trim().length > 0,
+      )
+      .map((loan) => loan.borrowerBusinessId as string),
+  );
+  // Current operation-model limitation: only named company operating cashflows
+  // are routed. Shared premiums, upkeep, tax accrual, and investor share remain
+  // founder-level because the model has no per-company allocation for those costs.
+  const companyReceipts = registry
+    .filter((company) => company.owned && company.operating && companyDebtIds.has(company.id))
+    .map((company) => ({
+      id: company.id,
+      name: company.name,
+      amount: round(
+        (Number.isFinite(company.settlementCashflow)
+          ? Number(company.settlementCashflow)
+          : company.pendingSettlementAmount > 0
+            ? company.pendingSettlementAmount
+            : company.hourlyNet) * multiplier,
+      ),
+    }));
+  const routedCompanyCashflow = companyReceipts.reduce(
+    (sum, receipt) => sum + receipt.amount,
+    0,
+  );
+  const founderBusinessCashflow = businessCashflow - routedCompanyCashflow;
+  const companyTreasuries: Record<string, number> = {
+    ...(state.bank.companyTreasuries || {}),
+  };
+  let companyTreasuriesChanged = false;
+  const treasuryBalance = (companyId: string) => {
+    const value = companyTreasuries[companyId];
+    return Number.isFinite(value) ? Number(value) : 0;
+  };
+  for (const receipt of companyReceipts) {
+    if (receipt.amount === 0) continue;
+    companyTreasuries[receipt.id] = round(
+      treasuryBalance(receipt.id) + receipt.amount,
+    );
+    companyTreasuriesChanged = true;
+  }
+
+  // Costs shared across the current model are paid from founder checking before
+  // founder loans are evaluated; company EMIs can see only their own treasury.
+  let founderFunds = Math.max(
+    0,
     positive(state.cash) +
-    businessCashflow +
-    interest +
-    maturityPayout +
-    insurancePayout -
-    premium -
-    assetUpkeep -
-    share;
-  const canFundScheduledEmi =
-    scheduledLoan.emi <= 0 || cashAvailableForEmi >= scheduledLoan.emi;
-  const loan = canFundScheduledEmi
-    ? scheduledLoan
-    : { emi: 0, interest: 0, principal: 0 };
-  const loanUpdates = (state.bank.loans || []).map((item) => {
-    if (!isActiveLoan(item)) return item;
-    const scheduledParts = loanPaymentFor(item, timestamp, settlementGameDay);
-    const parts = canFundScheduledEmi
-      ? scheduledParts
-      : { emi: 0, interest: 0, principal: 0 };
-    const nextBalance = Math.max(0, item.balance - parts.principal);
-    const nextElapsed = Number(item.settlementsElapsed || 0) + 1;
-    const priorDueGameDay = Number(item.nextDueGameDay);
-    return {
-      ...item,
-      balance: round(nextBalance),
-      settlementsElapsed: nextElapsed,
-      status: nextBalance <= 0.01 ? ("paid_off" as const) : item.status,
-      nextDueAt:
-        parts.emi > 0 ? timestamp + GAME_MONTH_MS : item.nextDueAt,
-      nextDueGameDay:
-        parts.emi > 0 && settlementGameDay !== undefined
-          ? Math.max(
-              settlementGameDay,
-              Number.isFinite(priorDueGameDay) ? priorDueGameDay : 0,
-          ) + GAME_DAYS_PER_MONTH
-          : item.nextDueGameDay,
-      missedPayments:
-        scheduledParts.emi > 0 && !canFundScheduledEmi
-          ? Math.max(0, Number(item.missedPayments) || 0) + 1
-          : parts.emi > 0
+      founderBusinessCashflow +
+      interest +
+      maturityPayout +
+      insurancePayout -
+      premium -
+      assetUpkeep -
+      share,
+  );
+  const loanProcessingOrder = loans
+    .map((item, index) => {
+      const hasDueAt = Number.isFinite(item.nextDueAt);
+      const dueAt = hasDueAt
+        ? Number(item.nextDueAt)
+        : timestamp;
+      const hadDueGameDay = Number.isFinite(item.nextDueGameDay);
+      const inferredDueGameDay = hadDueGameDay
+        ? !hasDueAt && settlementGameDay === undefined
+          ? Math.max(0, Number(item.settlementsElapsed) || 0) + 1
+          : Math.floor(Number(item.nextDueGameDay))
+        : settlementGameDay !== undefined
+          ? settlementGameDay + (timestamp >= dueAt ? 0 : 1)
+          : timestamp >= dueAt
             ? 0
-            : item.missedPayments,
+            : 1;
+      const paymentGameDay =
+        settlementGameDay ??
+        (timestamp >= dueAt ? inferredDueGameDay : inferredDueGameDay - 1);
+      const gracePending =
+        Math.max(0, Number(item.graceSettlements) || 0) >
+        Math.max(0, Number(item.settlementsElapsed) || 0);
+      const eligiblePaymentGameDay = gracePending
+        ? Math.min(paymentGameDay, inferredDueGameDay - 1)
+        : paymentGameDay;
+      const paymentLoan =
+        hadDueGameDay && (hasDueAt || settlementGameDay !== undefined)
+        ? item
+        : { ...item, nextDueGameDay: inferredDueGameDay };
+      const companyId =
+        typeof item.borrowerBusinessId === "string" &&
+        item.borrowerBusinessId.trim().length > 0
+          ? item.borrowerBusinessId
+          : null;
+      return {
+        item,
+        index,
+        companyId,
+        paymentLoan,
+        paymentGameDay: eligiblePaymentGameDay,
+        requestedAmount: isActiveLoan(item)
+          ? getAutomaticPaymentRequest(paymentLoan, eligiblePaymentGameDay)
+          : 0,
+      };
+    })
+    .sort((a, b) => {
+      const aAccount = a.companyId ? `company:${a.companyId}` : "founder";
+      const bAccount = b.companyId ? `company:${b.companyId}` : "founder";
+      return (
+        aAccount.localeCompare(bAccount) ||
+        a.requestedAmount - b.requestedAmount ||
+        a.index - b.index
+      );
+    });
+  const loanLedger: BankLedgerEntry[] = [];
+  let totalEmi = 0;
+  let founderEmi = 0;
+  let totalLoanInterest = 0;
+  let totalLoanPrincipal = 0;
+  const loanUpdates: BankLoan[] = [...loans];
+  for (const scheduled of loanProcessingOrder) {
+    const { item, index, companyId, paymentLoan, paymentGameDay } = scheduled;
+    if (!isActiveLoan(item)) continue;
+
+    // Only the scheduler's advanced settlement cursor makes this installment due.
+    // Legacy callers without that cursor use nextDueAt as their timing fallback.
+    const availableFunds = companyId
+      ? Math.max(0, treasuryBalance(companyId))
+      : founderFunds;
+    const payment = evaluateAutomaticPayment(
+      paymentLoan,
+      availableFunds,
+      paymentGameDay,
+    );
+    const duePayment = payment.requestedAmount > 0;
+    if (companyId && payment.amountApplied > 0) {
+      companyTreasuries[companyId] = round(
+        treasuryBalance(companyId) - payment.amountApplied,
+      );
+      companyTreasuriesChanged = true;
+    } else if (!companyId && payment.amountApplied > 0) {
+      founderFunds = Math.max(0, founderFunds - payment.amountApplied);
+      founderEmi += payment.amountApplied;
+    }
+    totalEmi += payment.amountApplied;
+    totalLoanInterest += payment.interestPaid;
+    totalLoanPrincipal += payment.principalPaid;
+    if (duePayment) {
+      const shortfall = payment.remainingInstallment;
+      loanLedger.push(
+        entry(
+          `settle-emi-${timestamp}-${item.id}`,
+          "EMI",
+          `${item.name} EMI`,
+          -payment.amountApplied,
+          timestamp,
+          shortfall > 0
+            ? `Payment shortfall ${round(shortfall)} · paid ${round(payment.amountApplied)} of ${round(payment.requestedAmount)} · postponed and remains due${companyId ? ` · from ${item.borrowerBusinessName || companyId} treasury` : " · from founder checking"}`
+            : `Paid ${round(payment.amountApplied)} · interest ${round(payment.interestPaid)} · principal ${round(payment.principalPaid)}${companyId ? ` · from ${item.borrowerBusinessName || companyId} treasury` : " · from founder checking"}`,
+        ),
+      );
+    }
+    const completedInstallment =
+      payment.installmentCompleted && !payment.paidOff;
+    loanUpdates[index] = {
+      ...payment.loan,
+      settlementsElapsed: Math.max(0, Number(item.settlementsElapsed) || 0) + 1,
+      ...(completedInstallment ? { nextDueAt: timestamp + GAME_MONTH_MS } : {}),
     };
-  });
+  }
+
+  const taxableIncome = Math.max(
+    0,
+    revenue + interest - totalLoanInterest - assetUpkeep - premium,
+  );
+  const priorGains = (state.bank.taxRecords || [])
+    .filter((item) => item.status !== "PAID")
+    .reduce((sum, item) => sum + positive(item.capitalGains), 0);
+  const tax = calculateTax(
+    taxableIncome * GAME_DAYS_PER_YEAR,
+    totalLoanInterest * GAME_DAYS_PER_YEAR +
+      assetUpkeep * GAME_DAYS_PER_YEAR +
+      premium * GAME_DAYS_PER_YEAR,
+    priorGains,
+    registry
+      .filter((item) => item.owned && item.operating)
+      .reduce((sum, item) => sum + item.hourlyNet * 0.2, 0),
+  );
+  const taxAccrual =
+    tax.federal / GAME_DAYS_PER_YEAR +
+    tax.state / GAME_DAYS_PER_YEAR +
+    tax.payroll / GAME_DAYS_PER_YEAR +
+    tax.capitalGains / GAME_DAYS_PER_YEAR;
   const taxRecords: TaxRecord[] = [
     ...(state.bank.taxRecords || []).filter(
       (item) => item.status !== "ESTIMATE",
@@ -385,14 +475,26 @@ export function settleHour(state: FinancialGameState): SettlementResult {
       `settle-business-${timestamp}`,
       "BUSINESS_REVENUE",
       "Business revenue",
-      businessCashflow,
+      founderBusinessCashflow,
       timestamp,
       state.taxiCompany?.status === "operating"
-        ? `Unified hourly settlement · includes Taxi Company net operations${businessCashflow !== revenue ? ` · business net income ${round(revenue)}` : ""}`
+        ? `Unified hourly settlement · founder receipt${routedCompanyCashflow !== 0 ? ` · ${round(routedCompanyCashflow)} routed to company treasuries` : ""}${businessCashflow !== revenue ? ` · business net income ${round(revenue)}` : ""}`
         : businessCashflow !== revenue
-          ? `Actual sale proceeds · modeled net business income ${round(revenue)}`
-          : "Unified hourly settlement",
+          ? `Actual sale proceeds · modeled net business income ${round(revenue)}${routedCompanyCashflow !== 0 ? ` · ${round(routedCompanyCashflow)} routed to company treasuries` : ""}`
+          : `Unified hourly settlement${routedCompanyCashflow !== 0 ? ` · ${round(routedCompanyCashflow)} routed to company treasuries` : ""}`,
     ),
+    ...companyReceipts
+      .filter((receipt) => receipt.amount !== 0)
+      .map((receipt) =>
+        entry(
+          `settle-company-treasury-${timestamp}-${receipt.id}`,
+          "BUSINESS_REVENUE",
+          `${receipt.name} treasury receipt`,
+          receipt.amount,
+          timestamp,
+          "Company settlement cashflow routed to its named treasury because the company has a company-keyed loan; not credited to founder cash",
+        ),
+      ),
     entry(
       `settle-interest-${timestamp}`,
       "INTEREST",
@@ -401,16 +503,7 @@ export function settleHour(state: FinancialGameState): SettlementResult {
       timestamp,
       "Actual balances and APY",
     ),
-    entry(
-      `settle-emi-${timestamp}`,
-      "EMI",
-      "Loan EMI",
-      -loan.emi,
-      timestamp,
-      canFundScheduledEmi || scheduledLoan.emi <= 0
-        ? `Interest ${round(loan.interest)} · principal ${round(loan.principal)}`
-        : `Payment postponed · cash shortfall ${round(Math.max(0, scheduledLoan.emi - Math.max(0, cashAvailableForEmi)))} · remains due`,
-    ),
+    ...loanLedger,
     entry(
       `settle-premium-${timestamp}`,
       "PREMIUM",
@@ -466,16 +559,18 @@ export function settleHour(state: FinancialGameState): SettlementResult {
         "Covered negative event payout after deductible",
       ),
     );
-  const cashDelta =
-    businessCashflow +
-    interest +
-    maturityPayout +
-    insurancePayout -
-    loan.emi -
-    premium -
-    assetUpkeep -
-    share;
-  const projectedHourlyNet = cashDelta;
+  // Company-loan payments affect only companyTreasuries, never founder cashDelta.
+  const founderCashDelta = round(
+    founderBusinessCashflow +
+      interest +
+      maturityPayout +
+      insurancePayout -
+      founderEmi -
+      premium -
+      assetUpkeep -
+      share,
+  );
+  const projectedHourlyNet = founderCashDelta;
   const nextBusinesses = (state.businesses || []).map((business) =>
     business.pendingSettlementAmount
       ? { ...business, pendingSettlementAmount: 0 }
@@ -508,17 +603,19 @@ export function settleHour(state: FinancialGameState): SettlementResult {
         loans: loanUpdates,
         deposits: matured,
         taxRecords,
+        ...(companyTreasuriesChanged ? { companyTreasuries } : {}),
       },
     },
-    cashDelta: round(cashDelta),
+    cashDelta: founderCashDelta,
     projectedHourlyNet: round(projectedHourlyNet),
     ledger: items,
     breakdown: {
       businessRevenue: revenue,
       businessCashflow,
       interest,
-      loanInterest: loan.interest,
-      emi: loan.emi,
+      loanInterest: totalLoanInterest,
+      loanPrincipal: totalLoanPrincipal,
+      emi: totalEmi,
       premiums: premium,
       upkeep: assetUpkeep,
       investorShare: share,

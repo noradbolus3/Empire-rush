@@ -29,7 +29,7 @@ export function AssetCard({ item, owned, canAfford, shortBy = 0, onAcquire }: As
         )}
         <View style={styles.imageShade}>
           <Text style={styles.type}>{item.type.toUpperCase()}</Text>
-          <Text style={styles.prestige}>PRESTIGE +{item.prestige}</Text>
+          <Text style={styles.prestige}>COLLECTION +{item.prestige}</Text>
         </View>
       </View>
       <View style={styles.body}>
@@ -37,6 +37,7 @@ export function AssetCard({ item, owned, canAfford, shortBy = 0, onAcquire }: As
           <Text style={styles.name} numberOfLines={1}>{item.name}</Text>
           <Text style={styles.price}>{money(item.price)}</Text>
         </View>
+        <Text style={styles.purchaseNote}>Buying adds the listed price to personal net worth; upkeep is charged monthly.</Text>
         <View style={styles.actionRow}>
           <View style={{ flex: 1, minWidth: 0 }}>
             <Text style={styles.metaLabel}>UPKEEP</Text>
@@ -75,6 +76,7 @@ const styles = StyleSheet.create({
   titleRow: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', gap: 8 },
   name: { flex: 1, color: C.text, fontSize: 16, fontWeight: '900' },
   price: { color: '#9A7415', fontSize: 16, fontWeight: '900' },
+  purchaseNote: { color: C.muted, fontSize: 10, lineHeight: 14, marginTop: 4 },
   actionRow: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 8 },
   metaLabel: { color: C.muted, fontSize: 9, fontWeight: '800', letterSpacing: 1 },
   metaValue: { color: C.text, fontSize: 12, fontWeight: '800', marginTop: 1 },
